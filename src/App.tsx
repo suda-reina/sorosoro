@@ -549,14 +549,12 @@ export default function App() {
             <input value={displayName} onChange={(e) => setDisplayName(e.target.value)}
               placeholder="ユーザー名" maxLength={40} />
           </label>
+          <h3>新しく作る</h3>
           <label>リスト名
             <input value={householdName} onChange={(e) => setHouseholdName(e.target.value)} />
           </label>
           <button className="primary" onClick={createHousehold}>リストを作ってはじめる</button>
-        </section>
-        <section className="card">
-          <h2>招待コードで参加する</h2>
-          <p className="muted">家族からコードをもらった人はこちら。ユーザー名は上の欄に入れてね。</p>
+          <h3>招待コードで参加する</h3>
           <label>招待コード
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               autoCapitalize="characters" />
