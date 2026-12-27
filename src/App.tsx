@@ -234,7 +234,7 @@ export default function App() {
     }
     if (data.selected) localStorage.setItem('sorosoro:started', '1');
     setState(data);
-    setDisplayName(!data.selected && data.me.displayName === 'メンバー' ? '' : data.me.displayName);
+    setDisplayName(data.me.displayName === 'メンバー' ? '' : data.me.displayName);
     if (data.selected) {
       saveHouseholdId(data.selected.id);
       setRenameHousehold(data.selected.name);
@@ -1235,7 +1235,8 @@ export default function App() {
               </button>
             ))}
           </div>
-          {selected.role === 'owner' && (
+          {selected.role === 'owner' && (<>
+            <p className="field-label">リスト名</p>
             <div className="inline-form">
               <input value={renameHousehold} aria-label="リスト名"
                 onChange={(e) => setRenameHousehold(e.target.value)} />
@@ -1244,9 +1245,9 @@ export default function App() {
                   method: 'PATCH', body: JSON.stringify({ name: renameHousehold.trim() }),
                 });
                 await load(selected.id);
-              })}>ユーザー名を保存</button>
+              })}>保存</button>
             </div>
-          )}
+          </>)}
 
           <h3 className="section-subtitle">ユーザー名</h3>
           <div className="inline-form">
