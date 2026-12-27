@@ -226,7 +226,7 @@ export default function App() {
         });
         localStorage.setItem('sorosoro:started', '1');
         saveHouseholdId(result.id);
-        setInviteCode(result.inviteCode);
+        setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${result.id}`, result.inviteCode);
         data = await api<AppState>(`/api/state?householdId=${encodeURIComponent(result.id)}`);
       } finally {
         autoCreating.current = false;
@@ -237,6 +237,7 @@ export default function App() {
     setDisplayName(data.me.displayName === 'メンバー' ? '' : data.me.displayName);
     if (data.selected) {
       saveHouseholdId(data.selected.id);
+      setInviteCode(localStorage.getItem(`sorosoro:invite:${data.selected.id}`) ?? '');
       setRenameHousehold(data.selected.name);
       setItemStoreId((current) =>
         data.selected!.stores.some((store) => store.id === current)
@@ -354,7 +355,7 @@ export default function App() {
         method: 'POST', body: JSON.stringify({ name: householdName }),
       });
       saveHouseholdId(result.id);
-      setInviteCode(result.inviteCode);
+      setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${result.id}`, result.inviteCode);
       setNotice('リストを作りました。招待コードを家族に伝えてください');
       await load(result.id);
     });
@@ -1292,14 +1293,14 @@ export default function App() {
               }}>コピー</button>
             </div>
           ) : (
-            <p className="muted">招待コードは作った直後と作り直した直後だけ表示されます。</p>
+            <p className="muted">この端末ではコードを保存して表示します。表示されないときは作り直してね。</p>
           )}
           {selected.role === 'owner' && (
             <button type="button" className="text-button" onClick={() => run(async () => {
               const result = await api<{ inviteCode: string }>(
                 `/api/households/${selected.id}/regenerate-invite`,
                 { method: 'POST', body: JSON.stringify({}) });
-              setInviteCode(result.inviteCode);
+              setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${selected.id}`, result.inviteCode);
             })}>コードを作り直す</button>
           )}
 
