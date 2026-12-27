@@ -230,6 +230,7 @@ export default function App() {
   const [showAddItem, setShowAddItem] = useState(false);
   const [itemName, setItemName] = useState('');
   const [itemMemo, setItemMemo] = useState('');
+  const [dismissedCandidates, setDismissedCandidates] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('sorosoro:dismissed-candidates') ?? '[]'); } catch { return []; } });
   const [itemStoreId, setItemStoreId] = useState(() => localStorage.getItem('sorosoro:last-store') ?? '');
   const [itemAssigneeId, setItemAssigneeId] = useState('');
   const [alsoFavorite, setAlsoFavorite] = useState(false);
@@ -401,8 +402,8 @@ export default function App() {
         merged.set(normalize(candidate.name), candidate);
       }
     }
-    return [...merged.values()];
-  }, [selected]);
+    return [...merged.values()].filter((c) => !dismissedCandidates.includes(normalize(c.name)));
+  }, [selected, dismissedCandidates]);
 
   const memberName = (memberId: string | null) =>
     selected?.members.find((member) => member.id === memberId)?.displayName ?? null;
@@ -1938,14 +1939,22 @@ export default function App() {
               <h3>候補から選ぶ</h3>
               <div className="chip-wrap">
                 {favoriteCandidates.map((candidate) => (
-                  <button key={candidate.name} type="button" aria-pressed={favoriteDraft.name.trim() === candidate.name}
-                    aria-label={`${candidate.name}を候補から選ぶ`}
-                    className={favoriteDraft.name.trim() === candidate.name ? 'chip candidate-chip active' : 'chip candidate-chip'}
-                    onClick={() => setFavoriteDraft({
-                      ...favoriteDraft, name: candidate.name,
-                      cycleDays: candidate.cycleDays, unknown: false,
-                      storeId: candidate.storeId ?? favoriteDraft.storeId,
-                    })}>{candidate.name}</button>
+                  <span key={candidate.name} className="candidate-wrap">
+                    <button type="button" aria-pressed={favoriteDraft.name.trim() === candidate.name}
+                      aria-label={`${candidate.name}を候補から選ぶ`}
+                      className={favoriteDraft.name.trim() === candidate.name ? 'chip candidate-chip active' : 'chip candidate-chip'}
+                      onClick={() => setFavoriteDraft({
+                        ...favoriteDraft, name: candidate.name,
+                        cycleDays: candidate.cycleDays, unknown: false,
+                        storeId: candidate.storeId ?? favoriteDraft.storeId,
+                      })}>{candidate.name}</button>
+                    <button type="button" className="candidate-dismiss" aria-label={`${candidate.name}を候補から消す`}
+                      onClick={() => {
+                        const next = [...dismissedCandidates, normalize(candidate.name)];
+                        setDismissedCandidates(next);
+                        localStorage.setItem('sorosoro:dismissed-candidates', JSON.stringify(next));
+                      }}><X size={12} aria-hidden /></button>
+                  </span>
                 ))}
               </div>
             </div>

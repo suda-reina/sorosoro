@@ -758,3 +758,6 @@ select { min-height: 44px; }
 .sheet-backdrop { padding: 12px 12px max(env(safe-area-inset-bottom), 12px); }
 .sheet { max-height: calc(100dvh - 24px); }
 .sheet-backdrop { align-items: center; }
+
+.candidate-wrap { position: relative; display: inline-flex; }
+.candidate-dismiss { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; min-height: 20px; padding: 0; border-radius: 999px; background: var(--dim); color: var(--surface); display: grid; place-items: center; z-index: 1; }
