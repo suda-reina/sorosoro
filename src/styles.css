@@ -487,3 +487,5 @@ a { color: var(--accent); }
   border-radius: 16px; padding: 0.75rem; font-weight: 700;
 }
 .skip-button { font-weight: 700; }
+.sheet .chip { background: var(--surface-alt); }
+.sheet .chip.active { background: var(--accent); }
