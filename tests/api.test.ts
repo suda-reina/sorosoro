@@ -22,8 +22,8 @@ async function createUser(app: ReturnType<typeof createApp>, displayName: string
 describe('api', () => {
   let app: ReturnType<typeof createApp>;
 
-  beforeEach(() => {
-    app = createApp(openDatabase(':memory:'));
+  beforeEach(async () => {
+    app = createApp(await openDatabase(':memory:'));
   });
 
   it('separates households and joins by invite code', async () => {
@@ -544,5 +544,24 @@ describe('api', () => {
     expect(response.headers['x-frame-options']).toBe('DENY');
     expect(response.headers['content-security-policy']).toContain("default-src 'self'");
     expect(response.headers['referrer-policy']).toBe('no-referrer');
+  });
+});
+
+describe('turso adapter (local libSQL file)', () => {
+  it('initializes schema and serves the API', async () => {
+    const { openDatabaseFromEnv } = await import('../server/db');
+    process.env.TURSO_DATABASE_URL = 'file:/tmp/sorosoro-test-libsql.db';
+    try {
+      const app = createApp(await openDatabaseFromEnv());
+      const token = await createUser(app, 'TursoUser');
+      const created = await request(app)
+        .post('/api/households')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ name: 'うちのリスト' })
+        .expect(201);
+      expect(created.body.id).toBeTruthy();
+    } finally {
+      delete process.env.TURSO_DATABASE_URL;
+    }
   });
 });

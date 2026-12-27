@@ -1,6 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from './db.js';
 import { z } from 'zod';
 import { predict } from './predict.js';
 
@@ -52,7 +52,7 @@ function isConstraintError(error: unknown): boolean {
   return error instanceof Error && /constraint/i.test(error.message);
 }
 
-export function createApp(db: DatabaseSync) {
+export function createApp(db: Db) {
   const app = express();
   app.disable('x-powered-by');
   // Only trust X-Forwarded-For when explicitly deployed behind a known
@@ -86,9 +86,9 @@ export function createApp(db: DatabaseSync) {
   });
   app.use(express.json({ limit: '64kb' }));
 
-  app.get('/healthz', (_req, res) => {
+  app.get('/healthz', async (_req, res) => {
     try {
-      db.prepare('SELECT 1').get();
+      await db.get('SELECT 1');
       res.json({ ok: true });
     } catch {
       res.status(503).json({ ok: false });
@@ -135,16 +135,14 @@ export function createApp(db: DatabaseSync) {
     next();
   });
 
-  function requireUser(req: AuthedRequest, res: Response, next: NextFunction) {
+  async function requireUser(req: AuthedRequest, res: Response, next: NextFunction) {
     const header = req.header('authorization') ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     if (!token) {
       res.status(401).json({ error: 'ログインが必要です' });
       return;
     }
-    const row = db
-      .prepare('SELECT id FROM users WHERE token_hash = ?')
-      .get(sha256(token)) as { id: string } | undefined;
+    const row = await db.get('SELECT id FROM users WHERE token_hash = ?', [sha256(token)]) as { id: string } | undefined;
     if (!row) {
       res.status(401).json({ error: 'ログインが必要です' });
       return;
@@ -154,17 +152,14 @@ export function createApp(db: DatabaseSync) {
   }
 
   type Membership = { role: 'owner' | 'member' };
-  function membership(householdId: string, userId: string): Membership | null {
-    const row = db
-      .prepare(
-        'SELECT role FROM household_members WHERE household_id = ? AND user_id = ?',
-      )
-      .get(householdId, userId) as Membership | undefined;
+  async function membership(householdId: string, userId: string): Promise<Membership | null> {
+    const row = await db.get(
+        'SELECT role FROM household_members WHERE household_id = ? AND user_id = ?', [householdId, userId]) as Membership | undefined;
     return row ?? null;
   }
 
-  function requireMember(req: AuthedRequest, res: Response, householdId: string) {
-    const member = membership(householdId, req.userId!);
+  async function requireMember(req: AuthedRequest, res: Response, householdId: string) {
+    const member = await membership(householdId, req.userId!);
     if (!member) {
       res.status(404).json({ error: '家庭が見つかりません' });
       return null;
@@ -172,21 +167,19 @@ export function createApp(db: DatabaseSync) {
     return member;
   }
 
-  function assigneeBelongsToHousehold(assigneeId: string | null, householdId: string) {
+  async function assigneeBelongsToHousehold(assigneeId: string | null, householdId: string) {
     if (assigneeId === null) return true;
-    return membership(householdId, assigneeId) !== null;
+    return await membership(householdId, assigneeId) !== null;
   }
 
-  function storeBelongsToHousehold(storeId: string | null, householdId: string) {
+  async function storeBelongsToHousehold(storeId: string | null, householdId: string) {
     if (storeId === null) return true;
-    const row = db
-      .prepare('SELECT id FROM stores WHERE id = ? AND household_id = ?')
-      .get(storeId, householdId);
+    const row = await db.get('SELECT id FROM stores WHERE id = ? AND household_id = ?', [storeId, householdId]);
     return Boolean(row);
   }
 
   // --- Session -----------------------------------------------------------
-  app.post('/api/session', (req, res) => {
+  app.post('/api/session', async (req, res) => {
     if (rateLimited(sessionAttempts, req.ip ?? 'unknown', 30, 10 * 60 * 1000)) {
       res.status(429).json({ error: '試行回数が多すぎます。少し待ってください' });
       return;
@@ -200,15 +193,14 @@ export function createApp(db: DatabaseSync) {
     }
     const token = randomBytes(32).toString('base64url');
     const userId = randomUUID();
-    db.prepare(
-      'INSERT INTO users (id, token_hash, display_name, created_at) VALUES (?, ?, ?, ?)',
-    ).run(userId, sha256(token), parsed.data.displayName ?? 'メンバー', nowIso());
+    await db.run(
+      'INSERT INTO users (id, token_hash, display_name, created_at) VALUES (?, ?, ?, ?)', [userId, sha256(token), parsed.data.displayName ?? 'メンバー', nowIso()]);
     res.status(201).json({ token, userId });
   });
 
   app.use('/api', requireUser);
 
-  app.patch('/api/me', (req: AuthedRequest, res) => {
+  app.patch('/api/me', async (req: AuthedRequest, res) => {
     const parsed = z
       .object({ displayName: z.string().trim().min(1).max(40) })
       .safeParse(req.body);
@@ -216,28 +208,21 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: 'ユーザー名を入力してください' });
       return;
     }
-    db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(
-      parsed.data.displayName,
-      req.userId!,
-    );
+    await db.run('UPDATE users SET display_name = ? WHERE id = ?', [parsed.data.displayName,
+      req.userId!,]);
     res.json({ ok: true, displayName: parsed.data.displayName });
   });
 
   // --- State -------------------------------------------------------------
-  app.get('/api/state', (req: AuthedRequest, res) => {
-    const me = db
-      .prepare('SELECT id, display_name AS displayName FROM users WHERE id = ?')
-      .get(req.userId!) as { id: string; displayName: string };
-    const households = db
-      .prepare(
+  app.get('/api/state', async (req: AuthedRequest, res) => {
+    const me = await db.get('SELECT id, display_name AS displayName FROM users WHERE id = ?', [req.userId!]) as { id: string; displayName: string };
+    const households = await db.all(
         `SELECT h.id, h.name, m.role,
                 (SELECT COUNT(*) FROM household_members WHERE household_id = h.id) AS member_count
            FROM households h
            JOIN household_members m ON m.household_id = h.id
           WHERE m.user_id = ?
-          ORDER BY h.created_at`,
-      )
-      .all(req.userId!) as Array<{
+          ORDER BY h.created_at`, [req.userId!]) as Array<{
       id: string;
       name: string;
       role: string;
@@ -254,13 +239,9 @@ export function createApp(db: DatabaseSync) {
     }
 
     const householdId = selected.id;
-    const stores = db
-      .prepare(
-        'SELECT id, name, emoji FROM stores WHERE household_id = ? ORDER BY created_at',
-      )
-      .all(householdId);
-    const items = db
-      .prepare(
+    const stores = await db.all(
+        'SELECT id, name, emoji FROM stores WHERE household_id = ? ORDER BY created_at', [householdId]);
+    const items = await db.all(
         `SELECT i.id, i.store_id AS storeId, i.favorite_id AS favoriteId, i.name, i.memo,
                 i.created_at AS createdAt, u.display_name AS addedByName,
                 i.assigned_to AS assigneeId, a.display_name AS assigneeName
@@ -268,35 +249,24 @@ export function createApp(db: DatabaseSync) {
            LEFT JOIN users u ON u.id = i.added_by
            LEFT JOIN users a ON a.id = i.assigned_to
           WHERE i.household_id = ? AND i.bought_at IS NULL
-          ORDER BY i.created_at`,
-      )
-      .all(householdId);
-    const recentBought = db
-      .prepare(
+          ORDER BY i.created_at`, [householdId]);
+    const recentBought = await db.all(
         `SELECT i.id, i.name, i.memo, i.bought_at AS boughtAt,
                 u.display_name AS boughtByName, s.name AS storeName
            FROM items i
            LEFT JOIN users u ON u.id = i.bought_by
            LEFT JOIN stores s ON s.id = i.store_id
           WHERE i.household_id = ? AND i.bought_at IS NOT NULL
-          ORDER BY i.bought_at DESC LIMIT 30`,
-      )
-      .all(householdId);
-    const members = db
-      .prepare(
+          ORDER BY i.bought_at DESC LIMIT 30`, [householdId]);
+    const members = await db.all(
         `SELECT u.id, u.display_name AS displayName, m.role
            FROM household_members m JOIN users u ON u.id = m.user_id
-          WHERE m.household_id = ? ORDER BY m.joined_at`,
-      )
-      .all(householdId);
+          WHERE m.household_id = ? ORDER BY m.joined_at`, [householdId]);
 
-    const favoriteRows = db
-      .prepare(
+    const favoriteRows = await db.all(
         `SELECT id, store_id AS storeId, name, normalized_name AS normalizedName,
                 emoji, cycle_days AS cycleDays, last_bought_date AS lastBoughtDate
-           FROM favorites WHERE household_id = ? ORDER BY created_at`,
-      )
-      .all(householdId) as Array<{
+           FROM favorites WHERE household_id = ? ORDER BY created_at`, [householdId]) as Array<{
       id: string;
       storeId: string | null;
       name: string;
@@ -306,8 +276,7 @@ export function createApp(db: DatabaseSync) {
       lastBoughtDate: string | null;
     }>;
 
-    const frequentSuggestions = db
-      .prepare(
+    const frequentSuggestions = await db.all(
         `SELECT p.normalized_name AS normalizedName,
                 COALESCE((SELECT p3.name FROM purchases p3
                              WHERE p3.household_id = p.household_id
@@ -347,21 +316,16 @@ export function createApp(db: DatabaseSync) {
           GROUP BY p.normalized_name, p.store_id
          HAVING COUNT(*) >= 3
           ORDER BY purchaseCount DESC, lastBoughtAt DESC
-          LIMIT 20`,
-      )
-      .all(householdId);
+          LIMIT 20`, [householdId]);
 
-    const favorites = favoriteRows.map((favorite) => {
-      const purchases = db
-        .prepare(
+    const favorites = await Promise.all(favoriteRows.map(async (favorite) => {
+      const purchases = await db.all(
           `SELECT bought_at AS boughtAt FROM purchases
             WHERE household_id = ?
               AND (favorite_id = ?
                    OR (favorite_id IS NULL AND normalized_name = ?
                        AND COALESCE(store_id, '') = COALESCE(?, '')))
-            ORDER BY bought_at DESC LIMIT 24`,
-        )
-        .all(householdId, favorite.id, favorite.normalizedName, favorite.storeId) as Array<{
+            ORDER BY bought_at DESC LIMIT 24`, [householdId, favorite.id, favorite.normalizedName, favorite.storeId]) as Array<{
         boughtAt: string;
       }>;
       return {
@@ -377,7 +341,7 @@ export function createApp(db: DatabaseSync) {
           purchaseDates: purchases.map((p) => p.boughtAt),
         }),
       };
-    });
+    }));
 
     res.json({
       me,
@@ -402,7 +366,7 @@ export function createApp(db: DatabaseSync) {
   });
 
   // --- Households --------------------------------------------------------
-  app.post('/api/households', (req: AuthedRequest, res) => {
+  app.post('/api/households', async (req: AuthedRequest, res) => {
     const parsed = z.object({ name: nameSchema }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: '家庭名を入力してください' });
@@ -410,23 +374,20 @@ export function createApp(db: DatabaseSync) {
     }
     const householdId = randomUUID();
     const inviteCode = generateInviteCode();
-    db.exec('BEGIN');
     try {
-      db.prepare(
-        'INSERT INTO households (id, name, owner_id, invite_code_hash, created_at) VALUES (?, ?, ?, ?, ?)',
-      ).run(householdId, parsed.data.name, req.userId!, sha256(inviteCode), nowIso());
-      db.prepare(
-        'INSERT INTO household_members (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)',
-      ).run(householdId, req.userId!, 'owner', nowIso());
-      db.exec('COMMIT');
+      await db.transaction(async (db) => {
+      await db.run(
+        'INSERT INTO households (id, name, owner_id, invite_code_hash, created_at) VALUES (?, ?, ?, ?, ?)', [householdId, parsed.data.name, req.userId!, sha256(inviteCode), nowIso()]);
+      await db.run(
+        'INSERT INTO household_members (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)', [householdId, req.userId!, 'owner', nowIso()]);
+      });
     } catch (error) {
-      db.exec('ROLLBACK');
       throw error;
     }
     res.status(201).json({ id: householdId, inviteCode });
   });
 
-  app.post('/api/households/join', (req: AuthedRequest, res) => {
+  app.post('/api/households/join', async (req: AuthedRequest, res) => {
     const key = req.ip ?? 'unknown';
     const now = Date.now();
     const attempt = joinAttempts.get(key);
@@ -442,9 +403,7 @@ export function createApp(db: DatabaseSync) {
       return;
     }
     const code = parsed.data.inviteCode.toUpperCase().replace(/[\s-]/g, '');
-    const household = db
-      .prepare('SELECT id, invite_code_hash AS hash FROM households WHERE invite_code_hash = ?')
-      .get(sha256(code)) as { id: string; hash: string } | undefined;
+    const household = await db.get('SELECT id, invite_code_hash AS hash FROM households WHERE invite_code_hash = ?', [sha256(code)]) as { id: string; hash: string } | undefined;
     if (!household) {
       const next = attempt && attempt.resetAt > now
         ? { count: attempt.count + 1, resetAt: attempt.resetAt }
@@ -460,29 +419,26 @@ export function createApp(db: DatabaseSync) {
       res.status(404).json({ error: '招待コードが見つかりません' });
       return;
     }
-    db.prepare(
-      'INSERT OR IGNORE INTO household_members (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)',
-    ).run(household.id, req.userId!, 'member', nowIso());
+    await db.run(
+      'INSERT OR IGNORE INTO household_members (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)', [household.id, req.userId!, 'member', nowIso()]);
     res.json({ id: household.id });
   });
 
-  app.post('/api/households/:id/regenerate-invite', (req: AuthedRequest, res) => {
-    const member = requireMember(req, res, req.params.id);
+  app.post('/api/households/:id/regenerate-invite', async (req: AuthedRequest, res) => {
+    const member = await requireMember(req, res, req.params.id);
     if (!member) return;
     if (member.role !== 'owner') {
       res.status(403).json({ error: '作った人だけが招待コードを作り直せます' });
       return;
     }
     const inviteCode = generateInviteCode();
-    db.prepare('UPDATE households SET invite_code_hash = ? WHERE id = ?').run(
-      sha256(inviteCode),
-      req.params.id,
-    );
+    await db.run('UPDATE households SET invite_code_hash = ? WHERE id = ?', [sha256(inviteCode),
+      req.params.id,]);
     res.json({ inviteCode });
   });
 
-  app.patch('/api/households/:id', (req: AuthedRequest, res) => {
-    const member = requireMember(req, res, req.params.id);
+  app.patch('/api/households/:id', async (req: AuthedRequest, res) => {
+    const member = await requireMember(req, res, req.params.id);
     if (!member) return;
     if (member.role !== 'owner') {
       res.status(403).json({ error: '作った人だけが名前を変更できます' });
@@ -493,49 +449,44 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: '家庭名を入力してください' });
       return;
     }
-    db.prepare('UPDATE households SET name = ? WHERE id = ?').run(
-      parsed.data.name,
-      req.params.id,
-    );
+    await db.run('UPDATE households SET name = ? WHERE id = ?', [parsed.data.name,
+      req.params.id,]);
     res.json({ ok: true });
   });
 
-  app.post('/api/households/:id/leave', (req: AuthedRequest, res) => {
-    const member = requireMember(req, res, req.params.id);
+  app.post('/api/households/:id/leave', async (req: AuthedRequest, res) => {
+    const member = await requireMember(req, res, req.params.id);
     if (!member) return;
     if (member.role === 'owner') {
       res.status(400).json({ error: '作った人は抜けられません。削除してください' });
       return;
     }
-    db.exec('BEGIN');
     try {
-      db.prepare(
-        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?',
-      ).run(req.params.id, req.userId!);
-      db.prepare(
-        'DELETE FROM household_members WHERE household_id = ? AND user_id = ?',
-      ).run(req.params.id, req.userId!);
-      db.exec('COMMIT');
+      await db.transaction(async (db) => {
+      await db.run(
+        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?', [req.params.id, req.userId!]);
+      await db.run(
+        'DELETE FROM household_members WHERE household_id = ? AND user_id = ?', [req.params.id, req.userId!]);
+      });
     } catch (error) {
-      db.exec('ROLLBACK');
       throw error;
     }
     res.json({ ok: true });
   });
 
-  app.delete('/api/households/:id', (req: AuthedRequest, res) => {
-    const member = requireMember(req, res, req.params.id);
+  app.delete('/api/households/:id', async (req: AuthedRequest, res) => {
+    const member = await requireMember(req, res, req.params.id);
     if (!member) return;
     if (member.role !== 'owner') {
       res.status(403).json({ error: '作った人だけが削除できます' });
       return;
     }
-    db.prepare('DELETE FROM households WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM households WHERE id = ?', [req.params.id]);
     res.json({ ok: true });
   });
 
-  app.delete('/api/households/:id/members/:userId', (req: AuthedRequest, res) => {
-    const member = requireMember(req, res, req.params.id);
+  app.delete('/api/households/:id/members/:userId', async (req: AuthedRequest, res) => {
+    const member = await requireMember(req, res, req.params.id);
     if (!member) return;
     if (member.role !== 'owner') {
       res.status(403).json({ error: '作った人だけがメンバーを外せます' });
@@ -545,30 +496,25 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: '自分は外せません' });
       return;
     }
-    db.exec('BEGIN');
     try {
-      const result = db
-        .prepare('DELETE FROM household_members WHERE household_id = ? AND user_id = ?')
-        .run(req.params.id, req.params.userId);
+      await db.transaction(async (db) => {
+      const result = await db.run('DELETE FROM household_members WHERE household_id = ? AND user_id = ?', [req.params.id, req.params.userId]);
       if (Number(result.changes) === 0) {
-        db.exec('ROLLBACK');
         res.status(404).json({ error: 'メンバーが見つかりません' });
         return;
       }
-      db.prepare(
-        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?',
-      ).run(req.params.id, req.params.userId);
-      db.exec('COMMIT');
+      await db.run(
+        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?', [req.params.id, req.params.userId]);
+      });
     } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* already closed */ }
       throw error;
     }
-    res.json({ ok: true });
+    if (!res.headersSent) res.json({ ok: true });
   });
 
   // --- Stores ------------------------------------------------------------
-  app.post('/api/households/:id/stores', (req: AuthedRequest, res) => {
-    if (!requireMember(req, res, req.params.id)) return;
+  app.post('/api/households/:id/stores', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
     const parsed = z
       .object({ name: nameSchema, emoji: emojiSchema.optional() })
       .safeParse(req.body);
@@ -577,32 +523,23 @@ export function createApp(db: DatabaseSync) {
       return;
     }
     const id = randomUUID();
-    db.prepare(
-      'INSERT INTO stores (id, household_id, name, emoji, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).run(id, req.params.id, parsed.data.name, parsed.data.emoji ?? '🛒', nowIso());
+    await db.run(
+      'INSERT INTO stores (id, household_id, name, emoji, created_at) VALUES (?, ?, ?, ?, ?)', [id, req.params.id, parsed.data.name, parsed.data.emoji ?? '🛒', nowIso()]);
     res.status(201).json({ id });
   });
 
-  app.delete('/api/households/:id/stores/:storeId', (req: AuthedRequest, res) => {
-    if (!requireMember(req, res, req.params.id)) return;
-    let result;
+  app.delete('/api/households/:id/stores/:storeId', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    let result: { changes: number } = { changes: 0 };
     try {
-      db.exec('BEGIN');
-      result = db
-        .prepare('DELETE FROM stores WHERE id = ? AND household_id = ?')
-        .run(req.params.storeId, req.params.id);
+      await db.transaction(async (db) => {
+      result = await db.run('DELETE FROM stores WHERE id = ? AND household_id = ?', [req.params.storeId, req.params.id]);
       if (Number(result.changes) > 0) {
-        db.prepare(
-          'UPDATE purchases SET store_id = NULL WHERE household_id = ? AND store_id = ?',
-        ).run(req.params.id, req.params.storeId);
+        await db.run(
+          'UPDATE purchases SET store_id = NULL WHERE household_id = ? AND store_id = ?', [req.params.id, req.params.storeId]);
       }
-      db.exec('COMMIT');
+      });
     } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Transaction may already be closed.
-      }
       if (isConstraintError(error)) {
         res.status(409).json({
           error: '店未定に移すと重複する品物があるため削除できません',
@@ -628,29 +565,27 @@ export function createApp(db: DatabaseSync) {
     assigneeId: idSchema.nullable().optional(),
   });
 
-  app.post('/api/households/:id/items', (req: AuthedRequest, res) => {
+  app.post('/api/households/:id/items', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     const parsed = itemBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: '品名を入力してください' });
       return;
     }
     const storeId = parsed.data.storeId ?? null;
-    if (!storeBelongsToHousehold(storeId, householdId)) {
+    if (!await storeBelongsToHousehold(storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
       return;
     }
     const assigneeId = parsed.data.assigneeId ?? null;
-    if (!assigneeBelongsToHousehold(assigneeId, householdId)) {
+    if (!await assigneeBelongsToHousehold(assigneeId, householdId)) {
       res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
       return;
     }
     let favoriteId = parsed.data.favoriteId ?? null;
     if (favoriteId) {
-      const favorite = db
-        .prepare('SELECT id FROM favorites WHERE id = ? AND household_id = ?')
-        .get(favoriteId, householdId);
+      const favorite = await db.get('SELECT id FROM favorites WHERE id = ? AND household_id = ?', [favoriteId, householdId]);
       if (!favorite) {
         res.status(400).json({ error: 'いつも買うものが見つかりません' });
         return;
@@ -659,37 +594,29 @@ export function createApp(db: DatabaseSync) {
 
     const id = randomUUID();
     try {
-      db.exec('BEGIN');
+      await db.transaction(async (db) => {
       if (parsed.data.alsoFavorite && !favoriteId) {
         favoriteId = randomUUID();
-        db.prepare(
+        await db.run(
           `INSERT OR IGNORE INTO favorites
              (id, household_id, store_id, name, normalized_name, emoji, cycle_days, last_bought_date, created_at)
-           VALUES (?, ?, ?, ?, ?, '🧺', NULL, NULL, ?)`,
-        ).run(
-          favoriteId,
+           VALUES (?, ?, ?, ?, ?, '🧺', NULL, NULL, ?)`, [favoriteId,
           householdId,
           storeId,
           parsed.data.name,
           normalizeName(parsed.data.name),
-          nowIso(),
-        );
-        const row = db
-          .prepare(
+          nowIso(),]);
+        const row = await db.get(
             `SELECT id FROM favorites
-              WHERE household_id = ? AND normalized_name = ? AND COALESCE(store_id, '') = COALESCE(?, '')`,
-          )
-          .get(householdId, normalizeName(parsed.data.name), storeId) as
+              WHERE household_id = ? AND normalized_name = ? AND COALESCE(store_id, '') = COALESCE(?, '')`, [householdId, normalizeName(parsed.data.name), storeId]) as
           | { id: string }
           | undefined;
         favoriteId = row?.id ?? favoriteId;
       }
-      db.prepare(
+      await db.run(
         `INSERT INTO items
            (id, household_id, store_id, favorite_id, name, normalized_name, memo, added_by, assigned_to, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id,
         householdId,
         storeId,
         favoriteId,
@@ -698,20 +625,17 @@ export function createApp(db: DatabaseSync) {
         parsed.data.memo ?? '',
         req.userId!,
         assigneeId,
-        nowIso(),
-      );
-      db.exec('COMMIT');
+        nowIso(),]);
+      });
     } catch (error) {
-      db.exec('ROLLBACK');
       if (isConstraintError(error)) {
         // The item is already on the list. If the caller chose an
         // assignee, apply it to the existing row instead of dropping it.
         if (assigneeId !== null) {
-          db.prepare(
+          await db.run(
             `UPDATE items SET assigned_to = ?
               WHERE household_id = ? AND bought_at IS NULL
-                AND normalized_name = ? AND COALESCE(store_id, '') = COALESCE(?, '')`,
-          ).run(assigneeId, householdId, normalizeName(parsed.data.name), storeId);
+                AND normalized_name = ? AND COALESCE(store_id, '') = COALESCE(?, '')`, [assigneeId, householdId, normalizeName(parsed.data.name), storeId]);
         }
         res.json({ id: null, already: true });
         return;
@@ -721,9 +645,9 @@ export function createApp(db: DatabaseSync) {
     res.status(201).json({ id, already: false });
   });
 
-  app.patch('/api/households/:id/items/assign-bulk', (req: AuthedRequest, res) => {
+  app.patch('/api/households/:id/items/assign-bulk', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     const parsed = z.object({
       storeId: idSchema.nullable(),
       assigneeId: idSchema.nullable(),
@@ -732,30 +656,26 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: '入力を確認してください' });
       return;
     }
-    if (!storeBelongsToHousehold(parsed.data.storeId, householdId)) {
+    if (!await storeBelongsToHousehold(parsed.data.storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
       return;
     }
-    if (!assigneeBelongsToHousehold(parsed.data.assigneeId, householdId)) {
+    if (!await assigneeBelongsToHousehold(parsed.data.assigneeId, householdId)) {
       res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
       return;
     }
-    const result = db.prepare(
+    const result = await db.run(
       `UPDATE items SET assigned_to = ?
         WHERE household_id = ? AND bought_at IS NULL
-          AND COALESCE(store_id, '') = COALESCE(?, '')`,
-    ).run(parsed.data.assigneeId, householdId, parsed.data.storeId);
+          AND COALESCE(store_id, '') = COALESCE(?, '')`, [parsed.data.assigneeId, householdId, parsed.data.storeId]);
     res.json({ ok: true, updated: Number(result.changes) });
   });
 
-  app.post('/api/households/:id/items/:itemId/buy', (req: AuthedRequest, res) => {
+  app.post('/api/households/:id/items/:itemId/buy', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
-    const item = db
-      .prepare(
-        'SELECT id, name, store_id AS storeId, favorite_id AS favoriteId, normalized_name AS normalizedName, bought_at AS boughtAt FROM items WHERE id = ? AND household_id = ?',
-      )
-      .get(req.params.itemId, householdId) as
+    if (!await requireMember(req, res, householdId)) return;
+    const item = await db.get(
+        'SELECT id, name, store_id AS storeId, favorite_id AS favoriteId, normalized_name AS normalizedName, bought_at AS boughtAt FROM items WHERE id = ? AND household_id = ?', [req.params.itemId, householdId]) as
       | {
           id: string;
           name: string;
@@ -774,72 +694,56 @@ export function createApp(db: DatabaseSync) {
       return;
     }
     const boughtAt = nowIso();
-    db.exec('BEGIN');
+    let buyResult: { changes: number };
     try {
-      const result = db
-        .prepare(
-          'UPDATE items SET bought_at = ?, bought_by = ? WHERE id = ? AND household_id = ? AND bought_at IS NULL',
-        )
-        .run(boughtAt, req.userId!, item.id, householdId);
+      await db.transaction(async (db) => {
+      const result = await db.run(
+          'UPDATE items SET bought_at = ?, bought_by = ? WHERE id = ? AND household_id = ? AND bought_at IS NULL', [boughtAt, req.userId!, item.id, householdId]);
       if (Number(result.changes) === 1) {
-        db.prepare(
-          'INSERT INTO purchases (id, household_id, favorite_id, item_id, store_id, normalized_name, name, bought_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ).run(
-          randomUUID(),
+        await db.run(
+          'INSERT INTO purchases (id, household_id, favorite_id, item_id, store_id, normalized_name, name, bought_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [randomUUID(),
           householdId,
           item.favoriteId,
           item.id,
           item.storeId,
           item.normalizedName,
           item.name,
-          boughtAt,
-        );
+          boughtAt,]);
       }
-      db.exec('COMMIT');
-      res.json({ ok: true, alreadyBought: Number(result.changes) === 0 });
+        buyResult = result;
+      });
+      res.json({ ok: true, alreadyBought: Number(buyResult!.changes) === 0 });
     } catch (error) {
-      db.exec('ROLLBACK');
       throw error;
     }
   });
 
-  app.post('/api/households/:id/items/:itemId/restore', (req: AuthedRequest, res) => {
+  app.post('/api/households/:id/items/:itemId/restore', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     try {
-      db.exec('BEGIN');
-      const result = db
-        .prepare(
-          'UPDATE items SET bought_at = NULL, bought_by = NULL WHERE id = ? AND household_id = ? AND bought_at IS NOT NULL',
-        )
-        .run(req.params.itemId, householdId);
+      await db.transaction(async (db) => {
+      const result = await db.run(
+          'UPDATE items SET bought_at = NULL, bought_by = NULL WHERE id = ? AND household_id = ? AND bought_at IS NOT NULL', [req.params.itemId, householdId]);
       if (Number(result.changes) === 0) {
-        db.exec('ROLLBACK');
         res.status(404).json({ error: '戻せる品物が見つかりません' });
         return;
       }
-      db.prepare('DELETE FROM purchases WHERE household_id = ? AND item_id = ?').run(
-        householdId,
-        req.params.itemId,
-      );
-      db.exec('COMMIT');
+      await db.run('DELETE FROM purchases WHERE household_id = ? AND item_id = ?', [householdId,
+        req.params.itemId,]);
+      });
     } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Transaction may already be closed.
-      }
       if (isConstraintError(error)) {
         res.status(409).json({ error: '同じ品物がすでにリストにあります' });
         return;
       }
       throw error;
     }
-    res.json({ ok: true });
+    if (!res.headersSent) if (!res.headersSent) res.json({ ok: true });
   });
 
-  app.patch('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
-    if (!requireMember(req, res, req.params.id)) return;
+  app.patch('/api/households/:id/items/:itemId', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
     const parsed = z
       .object({
         memo: z.string().trim().max(200).optional(),
@@ -853,26 +757,21 @@ export function createApp(db: DatabaseSync) {
     }
     if (
       parsed.data.assigneeId !== undefined &&
-      !assigneeBelongsToHousehold(parsed.data.assigneeId, req.params.id)
+      !await assigneeBelongsToHousehold(parsed.data.assigneeId, req.params.id)
     ) {
       res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
       return;
     }
-    const current = db.prepare(
-      'SELECT memo, assigned_to AS assigneeId FROM items WHERE id = ? AND household_id = ?',
-    ).get(req.params.itemId, req.params.id) as { memo: string; assigneeId: string | null } | undefined;
+    const current = await db.get(
+      'SELECT memo, assigned_to AS assigneeId FROM items WHERE id = ? AND household_id = ?', [req.params.itemId, req.params.id]) as { memo: string; assigneeId: string | null } | undefined;
     if (!current) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
     }
-    const result = db
-      .prepare('UPDATE items SET memo = ?, assigned_to = ? WHERE id = ? AND household_id = ?')
-      .run(
-        parsed.data.memo ?? current.memo,
+    const result = await db.run('UPDATE items SET memo = ?, assigned_to = ? WHERE id = ? AND household_id = ?', [parsed.data.memo ?? current.memo,
         parsed.data.assigneeId === undefined ? current.assigneeId : parsed.data.assigneeId,
         req.params.itemId,
-        req.params.id,
-      );
+        req.params.id,]);
     if (Number(result.changes) === 0) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
@@ -880,39 +779,29 @@ export function createApp(db: DatabaseSync) {
     res.json({ ok: true });
   });
 
-  app.delete('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
-    if (!requireMember(req, res, req.params.id)) return;
+  app.delete('/api/households/:id/items/:itemId', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
     // Deleting is not buying: remove any purchase-history row for this
     // item too, so a deleted history entry cannot affect prediction.
-    db.exec('BEGIN');
     try {
-      const result = db
-        .prepare('DELETE FROM items WHERE id = ? AND household_id = ?')
-        .run(req.params.itemId, req.params.id);
+      await db.transaction(async (db) => {
+      const result = await db.run('DELETE FROM items WHERE id = ? AND household_id = ?', [req.params.itemId, req.params.id]);
       if (Number(result.changes) === 0) {
-        db.exec('ROLLBACK');
         res.status(404).json({ error: '品物が見つかりません' });
         return;
       }
-      db.prepare('DELETE FROM purchases WHERE household_id = ? AND item_id = ?').run(
-        req.params.id,
-        req.params.itemId,
-      );
-      db.exec('COMMIT');
+      await db.run('DELETE FROM purchases WHERE household_id = ? AND item_id = ?', [req.params.id,
+        req.params.itemId,]);
+      });
     } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Transaction may already be closed.
-      }
       throw error;
     }
     res.json({ ok: true });
   });
 
-  app.post('/api/households/:id/favorite-suggestions/dismiss', (req: AuthedRequest, res) => {
+  app.post('/api/households/:id/favorite-suggestions/dismiss', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     const parsed = z
       .object({
         normalizedName: z.string().trim().min(1).max(80),
@@ -924,30 +813,26 @@ export function createApp(db: DatabaseSync) {
       return;
     }
     const storeId = parsed.data.storeId ?? null;
-    if (!storeBelongsToHousehold(storeId, householdId)) {
+    if (!await storeBelongsToHousehold(storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
       return;
     }
     const normalizedName = normalizeName(parsed.data.normalizedName);
-    const row = db
-      .prepare(
+    const row = await db.get(
         `SELECT COUNT(*) AS purchaseCount FROM purchases
           WHERE household_id = ? AND normalized_name = ?
-            AND COALESCE(store_id, '') = COALESCE(?, '')`,
-      )
-      .get(householdId, normalizedName, storeId) as { purchaseCount: number };
+            AND COALESCE(store_id, '') = COALESCE(?, '')`, [householdId, normalizedName, storeId]) as { purchaseCount: number };
     if (row.purchaseCount < 3) {
       res.status(404).json({ error: '提案が見つかりません' });
       return;
     }
-    db.prepare(
+    await db.run(
       `INSERT INTO favorite_suggestion_dismissals
          (household_id, normalized_name, store_key, dismissed_purchase_count, dismissed_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (household_id, normalized_name, store_key)
        DO UPDATE SET dismissed_purchase_count = excluded.dismissed_purchase_count,
-                     dismissed_at = excluded.dismissed_at`,
-    ).run(householdId, normalizedName, storeId ?? '', row.purchaseCount, nowIso());
+                     dismissed_at = excluded.dismissed_at`, [householdId, normalizedName, storeId ?? '', row.purchaseCount, nowIso()]);
     res.json({ ok: true });
   });
 
@@ -967,27 +852,25 @@ export function createApp(db: DatabaseSync) {
       .optional(),
   });
 
-  app.post('/api/households/:id/favorites', (req: AuthedRequest, res) => {
+  app.post('/api/households/:id/favorites', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     const parsed = favoriteBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: '入力を確認してください' });
       return;
     }
     const storeId = parsed.data.storeId ?? null;
-    if (!storeBelongsToHousehold(storeId, householdId)) {
+    if (!await storeBelongsToHousehold(storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
       return;
     }
     const id = randomUUID();
     try {
-      db.prepare(
+      await db.run(
         `INSERT INTO favorites
            (id, household_id, store_id, name, normalized_name, emoji, cycle_days, last_bought_date, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id,
         householdId,
         storeId,
         parsed.data.name,
@@ -995,8 +878,7 @@ export function createApp(db: DatabaseSync) {
         parsed.data.emoji ?? '🧺',
         parsed.data.cycleDays ?? null,
         parsed.data.lastBoughtDate ?? null,
-        nowIso(),
-      );
+        nowIso(),]);
     } catch (error) {
       if (isConstraintError(error)) {
         res.json({ id: null, already: true });
@@ -1007,21 +889,18 @@ export function createApp(db: DatabaseSync) {
     res.status(201).json({ id, already: false });
   });
 
-  app.patch('/api/households/:id/favorites/:favoriteId', (req: AuthedRequest, res) => {
+  app.patch('/api/households/:id/favorites/:favoriteId', async (req: AuthedRequest, res) => {
     const householdId = req.params.id;
-    if (!requireMember(req, res, householdId)) return;
+    if (!await requireMember(req, res, householdId)) return;
     const parsed = favoriteBody.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: '入力を確認してください' });
       return;
     }
-    const current = db
-      .prepare(
+    const current = await db.get(
         `SELECT name, store_id AS storeId, emoji, cycle_days AS cycleDays,
                 last_bought_date AS lastBoughtDate
-           FROM favorites WHERE id = ? AND household_id = ?`,
-      )
-      .get(req.params.favoriteId, householdId) as
+           FROM favorites WHERE id = ? AND household_id = ?`, [req.params.favoriteId, householdId]) as
       | {
           name: string;
           storeId: string | null;
@@ -1045,26 +924,23 @@ export function createApp(db: DatabaseSync) {
           ? current.lastBoughtDate
           : parsed.data.lastBoughtDate,
     };
-    if (!storeBelongsToHousehold(next.storeId, householdId)) {
+    if (!await storeBelongsToHousehold(next.storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
       return;
     }
     try {
-      db.prepare(
+      await db.run(
         `UPDATE favorites
             SET name = ?, normalized_name = ?, store_id = ?, emoji = ?,
                 cycle_days = ?, last_bought_date = ?
-          WHERE id = ? AND household_id = ?`,
-      ).run(
-        next.name,
+          WHERE id = ? AND household_id = ?`, [next.name,
         normalizeName(next.name),
         next.storeId,
         next.emoji,
         next.cycleDays,
         next.lastBoughtDate,
         req.params.favoriteId,
-        householdId,
-      );
+        householdId,]);
     } catch (error) {
       if (isConstraintError(error)) {
         res.status(409).json({ error: '同じものがすでに登録されています' });
@@ -1075,11 +951,9 @@ export function createApp(db: DatabaseSync) {
     res.json({ ok: true });
   });
 
-  app.delete('/api/households/:id/favorites/:favoriteId', (req: AuthedRequest, res) => {
-    if (!requireMember(req, res, req.params.id)) return;
-    const result = db
-      .prepare('DELETE FROM favorites WHERE id = ? AND household_id = ?')
-      .run(req.params.favoriteId, req.params.id);
+  app.delete('/api/households/:id/favorites/:favoriteId', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    const result = await db.run('DELETE FROM favorites WHERE id = ? AND household_id = ?', [req.params.favoriteId, req.params.id]);
     if (Number(result.changes) === 0) {
       res.status(404).json({ error: 'いつも買うものが見つかりません' });
       return;
