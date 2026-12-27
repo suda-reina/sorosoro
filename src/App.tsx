@@ -1581,7 +1581,7 @@ export default function App() {
               </div>
             )}
             {selected.favorites.length === 0 ? (
-              <p className="empty-card fav-empty">よく買うものを登録しておくと、「＋リストへ」でリストに入れられるよ。何回か買うと、実際に買った間隔からなくなりそうな時期を教えてくれるよ。登録は画面下の「＋ いつも買うものを登録」からだよ。</p>
+              <p className="empty-card fav-empty">よく買うものを登録しておくと、「＋リストへ」でリストに入れられるよ。何回か買うと、その間隔から買う時期を教えてくれるよ。登録は画面下の「＋ いつも買うものを登録」から</p>
             ) : (
               <ul className="row-list group-card fav-card">
                 {sortedFavorites.map((favorite) => {
