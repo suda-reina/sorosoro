@@ -755,3 +755,5 @@ select { min-height: 44px; }
 .invite-code { padding: 12px 16px; }
 .member-card { padding: 0 8px; }
 .member-card li { padding: 6px; font-size: 14px; }
+.sheet-backdrop { padding: 12px 12px max(env(safe-area-inset-bottom), 12px); }
+.sheet { max-height: calc(100dvh - 24px); }
