@@ -9,7 +9,7 @@ interface AuthedRequest extends Request {
 }
 
 const nameSchema = z.string().trim().min(1).max(80);
-const emojiSchema = z.string().trim().min(1).max(8).default('🧺');
+const emojiSchema = z.string().trim().max(8).default('');
 const idSchema = z.string().min(1).max(100);
 
 function sha256(value: string): string {
@@ -251,7 +251,7 @@ export function createApp(db: Db) {
           WHERE i.household_id = ? AND i.bought_at IS NULL
           ORDER BY i.created_at`, [householdId]);
     const recentBought = await db.all(
-        `SELECT i.id, i.name, i.memo, i.bought_at AS boughtAt,
+        `SELECT i.id, i.name, i.memo, i.bought_at AS boughtAt, i.store_id AS storeId,
                 u.display_name AS boughtByName, s.name AS storeName
            FROM items i
            LEFT JOIN users u ON u.id = i.bought_by
@@ -265,7 +265,8 @@ export function createApp(db: Db) {
 
     const favoriteRows = await db.all(
         `SELECT id, store_id AS storeId, name, normalized_name AS normalizedName,
-                emoji, cycle_days AS cycleDays, last_bought_date AS lastBoughtDate
+                emoji, cycle_days AS cycleDays, last_bought_date AS lastBoughtDate,
+                snooze_until AS snoozeUntil, skipped_due_at AS skippedDueAt
            FROM favorites WHERE household_id = ? ORDER BY created_at`, [householdId]) as Array<{
       id: string;
       storeId: string | null;
@@ -274,6 +275,8 @@ export function createApp(db: Db) {
       emoji: string;
       cycleDays: number | null;
       lastBoughtDate: string | null;
+      snoozeUntil: string | null;
+      skippedDueAt: string | null;
     }>;
 
     const frequentSuggestions = await db.all(
@@ -335,10 +338,14 @@ export function createApp(db: Db) {
         emoji: favorite.emoji,
         cycleDays: favorite.cycleDays,
         lastBoughtDate: favorite.lastBoughtDate,
-        // cycleDays is only a rough guide for display. Prediction uses
-        // actual purchase intervals only.
+        snoozeUntil: favorite.snoozeUntil,
+        skippedDueAt: favorite.skippedDueAt,
         prediction: predict({
           purchaseDates: purchases.map((p) => p.boughtAt),
+          guideCycleDays: favorite.cycleDays,
+          lastBoughtDate: favorite.lastBoughtDate,
+          snoozeUntil: favorite.snoozeUntil,
+          skippedDueAt: favorite.skippedDueAt,
         }),
       };
     }));
@@ -524,8 +531,17 @@ export function createApp(db: Db) {
     }
     const id = randomUUID();
     await db.run(
-      'INSERT INTO stores (id, household_id, name, emoji, created_at) VALUES (?, ?, ?, ?, ?)', [id, req.params.id, parsed.data.name, parsed.data.emoji ?? '🛒', nowIso()]);
+      'INSERT INTO stores (id, household_id, name, emoji, created_at) VALUES (?, ?, ?, ?, ?)', [id, req.params.id, parsed.data.name, parsed.data.emoji ?? '', nowIso()]);
     res.status(201).json({ id });
+  });
+
+  app.patch('/api/households/:id/stores/:storeId', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    const parsed = z.object({ name: nameSchema }).safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: '店名を入力してください' }); return; }
+    const result = await db.run('UPDATE stores SET name = ? WHERE id = ? AND household_id = ?', [parsed.data.name, req.params.storeId, req.params.id]);
+    if (Number(result.changes) === 0) { res.status(404).json({ error: '店が見つかりません' }); return; }
+    res.json({ ok: true });
   });
 
   app.delete('/api/households/:id/stores/:storeId', async (req: AuthedRequest, res) => {
@@ -600,7 +616,7 @@ export function createApp(db: Db) {
         await db.run(
           `INSERT OR IGNORE INTO favorites
              (id, household_id, store_id, name, normalized_name, emoji, cycle_days, last_bought_date, created_at)
-           VALUES (?, ?, ?, ?, ?, '🧺', NULL, NULL, ?)`, [favoriteId,
+           VALUES (?, ?, ?, ?, ?, '', NULL, NULL, ?)`, [favoriteId,
           householdId,
           storeId,
           parsed.data.name,
@@ -746,10 +762,13 @@ export function createApp(db: Db) {
     if (!await requireMember(req, res, req.params.id)) return;
     const parsed = z
       .object({
+        name: nameSchema.optional(),
+        storeId: idSchema.nullable().optional(),
         memo: z.string().trim().max(200).optional(),
         assigneeId: idSchema.nullable().optional(),
+        alsoFavorite: z.boolean().optional(),
       })
-      .refine((data) => data.memo !== undefined || data.assigneeId !== undefined)
+      .refine((data) => Object.keys(data).length > 0)
       .safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: '入力を確認してください' });
@@ -762,16 +781,33 @@ export function createApp(db: Db) {
       res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
       return;
     }
+    if (parsed.data.storeId !== undefined && !await storeBelongsToHousehold(parsed.data.storeId, req.params.id)) {
+      res.status(400).json({ error: '店が見つかりません' }); return;
+    }
     const current = await db.get(
-      'SELECT memo, assigned_to AS assigneeId FROM items WHERE id = ? AND household_id = ?', [req.params.itemId, req.params.id]) as { memo: string; assigneeId: string | null } | undefined;
+      'SELECT name, store_id AS storeId, memo, assigned_to AS assigneeId, bought_at AS boughtAt FROM items WHERE id = ? AND household_id = ?', [req.params.itemId, req.params.id]) as { name: string; storeId: string | null; memo: string; assigneeId: string | null; boughtAt: string | null } | undefined;
     if (!current) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
     }
-    const result = await db.run('UPDATE items SET memo = ?, assigned_to = ? WHERE id = ? AND household_id = ?', [parsed.data.memo ?? current.memo,
-        parsed.data.assigneeId === undefined ? current.assigneeId : parsed.data.assigneeId,
-        req.params.itemId,
-        req.params.id,]);
+    const nextName = parsed.data.name ?? current.name;
+    const nextStoreId = parsed.data.storeId === undefined ? current.storeId : parsed.data.storeId;
+    let result: { changes: number };
+    try {
+      result = await db.transaction(async (tx) => {
+        const updated = await tx.run('UPDATE items SET name = ?, normalized_name = ?, store_id = ?, memo = ?, assigned_to = ? WHERE id = ? AND household_id = ?', [nextName, normalizeName(nextName), nextStoreId, parsed.data.memo ?? current.memo,
+          parsed.data.assigneeId === undefined ? current.assigneeId : parsed.data.assigneeId,
+          req.params.itemId, req.params.id]);
+        if (parsed.data.alsoFavorite) {
+          await tx.run(`INSERT OR IGNORE INTO favorites (id, household_id, store_id, name, normalized_name, emoji, cycle_days, last_bought_date, created_at) VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?)`,
+            [randomUUID(), req.params.id, nextStoreId, nextName, normalizeName(nextName), current.boughtAt ? current.boughtAt.slice(0, 10) : null, nowIso()]);
+        }
+        return updated;
+      });
+    } catch (error) {
+      if (isConstraintError(error)) { res.status(409).json({ error: '同じ品物がすでにリストにあります' }); return; }
+      throw error;
+    }
     if (Number(result.changes) === 0) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
@@ -796,6 +832,15 @@ export function createApp(db: Db) {
     } catch (error) {
       throw error;
     }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/households/:id/history', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    await db.transaction(async (tx) => {
+      await tx.run('DELETE FROM purchases WHERE household_id = ?', [req.params.id]);
+      await tx.run('DELETE FROM items WHERE household_id = ? AND bought_at IS NOT NULL', [req.params.id]);
+    });
     res.json({ ok: true });
   });
 
@@ -875,7 +920,7 @@ export function createApp(db: Db) {
         storeId,
         parsed.data.name,
         normalizeName(parsed.data.name),
-        parsed.data.emoji ?? '🧺',
+        parsed.data.emoji ?? '',
         parsed.data.cycleDays ?? null,
         parsed.data.lastBoughtDate ?? null,
         nowIso(),]);
@@ -948,6 +993,34 @@ export function createApp(db: Db) {
       }
       throw error;
     }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/households/:id/favorites/:favoriteId/snooze', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    const parsed = z.object({ days: z.number().int().min(1).max(365) }).safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: '日数は1〜365日で入力してください' }); return; }
+    const until = new Date(Date.now() + parsed.data.days * 24 * 60 * 60 * 1000).toISOString();
+    const result = await db.run('UPDATE favorites SET snooze_until = ?, skipped_due_at = NULL WHERE id = ? AND household_id = ?', [until, req.params.favoriteId, req.params.id]);
+    if (Number(result.changes) === 0) { res.status(404).json({ error: 'いつも買うものが見つかりません' }); return; }
+    res.json({ ok: true, snoozeUntil: until });
+  });
+
+  app.post('/api/households/:id/favorites/:favoriteId/skip', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    const favorite = await db.get('SELECT cycle_days AS cycleDays FROM favorites WHERE id = ? AND household_id = ?', [req.params.favoriteId, req.params.id]) as { cycleDays: number | null } | undefined;
+    if (!favorite) { res.status(404).json({ error: 'いつも買うものが見つかりません' }); return; }
+    const parsed = z.object({ cycleDays: z.number().int().min(1).max(3650).optional() }).safeParse(req.body ?? {});
+    const cycle = parsed.success && parsed.data.cycleDays ? parsed.data.cycleDays : (favorite.cycleDays ?? 14);
+    const due = new Date(Date.now() + cycle * 24 * 60 * 60 * 1000).toISOString();
+    await db.run('UPDATE favorites SET skipped_due_at = ?, snooze_until = NULL WHERE id = ? AND household_id = ?', [due, req.params.favoriteId, req.params.id]);
+    res.json({ ok: true, skippedDueAt: due, cycleDays: cycle });
+  });
+
+  app.post('/api/households/:id/favorites/:favoriteId/clear-snooze', async (req: AuthedRequest, res) => {
+    if (!await requireMember(req, res, req.params.id)) return;
+    const result = await db.run('UPDATE favorites SET snooze_until = NULL, skipped_due_at = NULL WHERE id = ? AND household_id = ?', [req.params.favoriteId, req.params.id]);
+    if (Number(result.changes) === 0) { res.status(404).json({ error: 'いつも買うものが見つかりません' }); return; }
     res.json({ ok: true });
   });
 

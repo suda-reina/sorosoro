@@ -50,6 +50,8 @@ const SCHEMA = `
       emoji TEXT NOT NULL DEFAULT '🧺',
       cycle_days INTEGER CHECK (cycle_days IS NULL OR cycle_days BETWEEN 1 AND 3650),
       last_bought_date TEXT,
+      snooze_until TEXT,
+      skipped_due_at TEXT,
       created_at TEXT NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS favorites_unique
@@ -107,6 +109,10 @@ async function initialize(db: Db): Promise<void> {
   if (!names.has('item_id')) await addColumn('ALTER TABLE purchases ADD COLUMN item_id TEXT');
   if (!names.has('store_id')) await addColumn('ALTER TABLE purchases ADD COLUMN store_id TEXT');
   if (!names.has('name')) await addColumn("ALTER TABLE purchases ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+  const favoriteColumns = await db.all("SELECT name FROM pragma_table_info('favorites')");
+  const favoriteNames = new Set(favoriteColumns.map((c) => String(c.name)));
+  if (!favoriteNames.has('snooze_until')) await addColumn('ALTER TABLE favorites ADD COLUMN snooze_until TEXT');
+  if (!favoriteNames.has('skipped_due_at')) await addColumn('ALTER TABLE favorites ADD COLUMN skipped_due_at TEXT');
   const itemColumns = await db.all("SELECT name FROM pragma_table_info('items')");
   if (!itemColumns.some((c) => c.name === 'assigned_to')) {
     await addColumn('ALTER TABLE items ADD COLUMN assigned_to TEXT REFERENCES users(id) ON DELETE SET NULL');

@@ -1,10 +1,12 @@
 export interface Prediction {
-  source: 'history';
+  source: 'history' | 'guide';
   cycleDays: number;
   lastBoughtAt: string;
   dueAt: string;
   daysLeft: number;
   soon: boolean;
+  snoozeUntil: string | null;
+  skippedDueAt: string | null;
 }
 
 export interface Store {
@@ -32,6 +34,8 @@ export interface Favorite {
   emoji: string;
   cycleDays: number | null;
   lastBoughtDate: string | null;
+  snoozeUntil: string | null;
+  skippedDueAt: string | null;
   prediction: Prediction | null;
 }
 
@@ -58,6 +62,7 @@ export interface AppState {
       memo: string;
       boughtAt: string;
       boughtByName: string | null;
+      storeId: string | null;
       storeName: string | null;
     }>;
     frequentSuggestions: Array<{

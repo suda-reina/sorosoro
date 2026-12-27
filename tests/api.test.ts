@@ -198,10 +198,9 @@ describe('api', () => {
       .get(`/api/state?householdId=${householdId}`)
       .set('Authorization', `Bearer ${alice}`)
       .expect(200);
-    // Prediction uses actual purchase intervals only. The restored
-    // purchase is removed from history, and the guide cycle / manual
-    // last-bought date must not produce a prediction on their own.
-    expect(state.body.selected.favorites[0].prediction).toBeNull();
+    // The restored purchase is removed from history, so prediction
+    // falls back to guide days + manual last-bought date.
+    expect(state.body.selected.favorites[0].prediction.source).toBe('guide');
   });
 
   it('rejects invalid calendar dates', async () => {
@@ -535,6 +534,45 @@ describe('api', () => {
       .set('Authorization', `Bearer ${alice.token}`)
       .expect(200);
     expect(state.body.selected.items.every((i: any) => i.assigneeId === null)).toBe(true);
+  });
+
+  it('snoozes, skips, renames stores, edits items and clears history', async () => {
+    const alice = await createUser(app, 'Alice');
+    const created = await request(app).post('/api/households')
+      .set('Authorization', `Bearer ${alice}`).send({ name: 'うち' }).expect(201);
+    const householdId = created.body.id;
+    const store = await request(app).post(`/api/households/${householdId}/stores`)
+      .set('Authorization', `Bearer ${alice}`).send({ name: '店A' }).expect(201);
+    await request(app).patch(`/api/households/${householdId}/stores/${store.body.id}`)
+      .set('Authorization', `Bearer ${alice}`).send({ name: '店B' }).expect(200);
+    const favorite = await request(app).post(`/api/households/${householdId}/favorites`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: '洗剤', storeId: store.body.id, cycleDays: 14, lastBoughtDate: '2020-01-01' })
+      .expect(201);
+    await request(app).post(`/api/households/${householdId}/favorites/${favorite.body.id}/snooze`)
+      .set('Authorization', `Bearer ${alice}`).send({ days: 3 }).expect(200);
+    let state = await request(app).get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`).expect(200);
+    expect(state.body.selected.stores[0].name).toBe('店B');
+    expect(state.body.selected.favorites[0].prediction.soon).toBe(false);
+    expect(state.body.selected.favorites[0].prediction.snoozeUntil).toBeTruthy();
+    await request(app).post(`/api/households/${householdId}/favorites/${favorite.body.id}/skip`)
+      .set('Authorization', `Bearer ${alice}`).send({ cycleDays: 14 }).expect(200);
+    state = await request(app).get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`).expect(200);
+    expect(state.body.selected.favorites[0].prediction.skippedDueAt).toBeTruthy();
+    expect(state.body.selected.favorites[0].prediction.daysLeft).toBe(14);
+    const item = await request(app).post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice}`).send({ name: '牛乳', storeId: store.body.id }).expect(201);
+    await request(app).patch(`/api/households/${householdId}/items/${item.body.id}`)
+      .set('Authorization', `Bearer ${alice}`).send({ name: '卵', memo: '10個' }).expect(200);
+    await request(app).post(`/api/households/${householdId}/items/${item.body.id}/buy`)
+      .set('Authorization', `Bearer ${alice}`).send({}).expect(200);
+    await request(app).delete(`/api/households/${householdId}/history`)
+      .set('Authorization', `Bearer ${alice}`).expect(200);
+    state = await request(app).get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`).expect(200);
+    expect(state.body.selected.recentBought).toHaveLength(0);
   });
 
   it('exposes a health check and security headers without authentication', async () => {
