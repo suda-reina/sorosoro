@@ -1519,14 +1519,6 @@ export default function App() {
             {visibleItems.length === 0 ? (
               <div className="empty-card">
                 <p>{searchQuery ? '見つかりませんでした' : '買うものは今ないよ。下のボタンから追加してね'}</p>
-                {!searchQuery && selected.stores.length === 0 && (
-                  <div className="chip-wrap">
-                    {STORE_CANDIDATES.map((name) => (
-                      <button key={name} type="button" className="chip"
-                        onClick={() => void addStoreCandidate(name)}><Plus size={14} aria-hidden />{name}</button>
-                    ))}
-                  </div>
-                )}
               </div>
             ) : groupedItems.map((group) => (
               <div key={group.key} className="store-group">
