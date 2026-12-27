@@ -454,3 +454,12 @@ button, .chip, .small { min-height: 44px; }
 .section-subtitle.first { margin-top: 0.4rem; }
 .inline-form { margin: 0.6rem 0; }
 input, select { min-width: 0; max-width: 100%; }
+
+/* First-visit polish */
+.household-button { min-height: 40px; padding: 0.35rem 0.8rem; font-size: 15px; }
+.chip { min-height: 40px; padding: 0.35rem 0.8rem; font-size: 14px; }
+.add-button { background: #0f766e; border-color: #0f766e; min-height: 50px; font-size: 16px; }
+.bottom-tabs .tab { min-height: 48px; padding: 0.35rem 0.1rem; }
+.tab-label { white-space: nowrap; font-size: 13px; }
+.empty { padding: 1.2rem 0; font-size: 14px; }
+.section-title { font-size: 17px; }

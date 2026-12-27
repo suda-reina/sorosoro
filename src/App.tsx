@@ -604,9 +604,9 @@ export default function App() {
     <main className="shell app-shell">
       <header className="topbar">
         <button className="household-button" onClick={() => setShowHouseholds(true)} aria-haspopup="dialog">
-          {selected.name} <span aria-hidden>⚙</span>
+          {selected.name} <span aria-hidden>⚙︎</span>
         </button>
-        <span className="muted">{selected.members.length}人で共有中</span>
+        {selected.members.length > 1 && <span className="muted">{selected.members.length}人で共有中</span>}
       </header>
       {error && <p className="alert">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
@@ -650,7 +650,7 @@ export default function App() {
             <div className="chips-scroll-wrap">
               <div className="store-chips" aria-label="店の切り替え">
                 <button type="button" className="chip store-manage" onClick={() => setShowStores(true)}
-                  aria-label="店を管理">⚙ 店</button>
+                  aria-label="店を管理">⚙︎ 店</button>
                 <button type="button" aria-pressed={selectedStoreId === 'all'}
                   className={selectedStoreId === 'all' ? 'chip active' : 'chip'}
                   onClick={() => setSelectedStoreId('all')}>
@@ -681,7 +681,7 @@ export default function App() {
               </label>
             )}
             {visibleItems.length === 0 ? (
-              <p className="empty">{searchQuery ? '見つかりませんでした' : '買うものはありません'}</p>
+              <p className="empty">{searchQuery ? '見つかりませんでした' : '買うものはありません。下のボタンから追加してね'}</p>
             ) : groupedItems.map((group) => (
               <div key={group.key} className="store-group">
                 <h3 className="store-heading">
