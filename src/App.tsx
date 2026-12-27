@@ -2278,7 +2278,7 @@ export default function App() {
                         setError('コードをコピーできませんでした');
                       }
                     })();
-                  }}><Copy size={15} aria-hidden />コピー</button>
+                  }}><Copy size={15} aria-hidden />コードをコピー</button>
                   <button type="button" className="wide invite-copy" onClick={() => {
                     void (async () => {
                       try {
