@@ -200,15 +200,21 @@ function DaysStepper({ value, onChange, disabled = false, label }: {
   value: number; onChange: (days: number) => void; disabled?: boolean; label: string;
 }) {
   const clamp = (days: number) => Math.max(1, Math.min(365, Math.round(days) || 1));
+  const [text, setText] = useState<string | null>(null);
   return (
     <span className="days-stepper">
       <button type="button" disabled={disabled} aria-label={`${label}を1日減らす`}
-        onClick={() => onChange(clamp(value - 1))}><Minus size={18} aria-hidden /></button>
-      <input type="number" inputMode="numeric" min={1} max={365} value={value} disabled={disabled}
+        onClick={() => { setText(null); onChange(clamp(value - 1)); }}><Minus size={18} aria-hidden /></button>
+      <input type="number" inputMode="numeric" min={1} max={365} value={text ?? value} disabled={disabled}
         aria-label={label}
-        onChange={(e) => onChange(clamp(Number(e.target.value)))} />
+        onChange={(e) => {
+          setText(e.target.value);
+          const n = Number(e.target.value);
+          if (e.target.value !== '' && Number.isFinite(n)) onChange(clamp(n));
+        }}
+        onBlur={() => setText(null)} />
       <button type="button" disabled={disabled} aria-label={`${label}を1日増やす`}
-        onClick={() => onChange(clamp(value + 1))}><Plus size={18} aria-hidden /></button>
+        onClick={() => { setText(null); onChange(clamp(value + 1)); }}><Plus size={18} aria-hidden /></button>
     </span>
   );
 }
