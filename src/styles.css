@@ -767,9 +767,9 @@ select { min-height: 44px; }
 .assignee-button.other { background: var(--accent-soft); color: var(--accent); }
 
 .member-remove {
-  margin-left: auto; min-height: 44px; padding: 0 14px; border-radius: 999px;
+  margin-left: auto; width: 44px; height: 44px; min-height: 44px; padding: 0;
+  border-radius: 999px; display: grid; place-items: center; flex: none;
   background: var(--surface-alt); color: var(--danger);
-  font-size: 13px; font-weight: 700; white-space: nowrap;
 }
 .member-remove.armed { background: var(--danger); color: var(--on-danger); }
 .member-card li > span:first-child { min-width: 0; overflow-wrap: anywhere; }

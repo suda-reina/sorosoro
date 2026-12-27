@@ -2262,7 +2262,9 @@ export default function App() {
                     {selected.role === 'owner' && member.id !== state.me.id && (
                       <button type="button"
                         className={memberRemoveArmed === member.id ? 'member-remove armed' : 'member-remove'}
-                        aria-label={`${member.displayName}を外す`}
+                        aria-label={memberRemoveArmed === member.id
+                          ? `${member.displayName}を本当に外す` : `${member.displayName}を外す`}
+                        title={memberRemoveArmed === member.id ? '本当に外す' : '外す'}
                         onClick={() => {
                           if (memberRemoveArmed !== member.id) {
                             setMemberRemoveArmed(member.id);
@@ -2275,7 +2277,7 @@ export default function App() {
                             await load(selected.id);
                             setNotice(`${member.displayName}を外しました`);
                           });
-                        }}>{memberRemoveArmed === member.id ? '本当に外す' : '外す'}</button>
+                        }}><X size={18} aria-hidden /></button>
                     )}
                   </li>
                 ))}
