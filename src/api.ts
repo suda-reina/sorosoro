@@ -1,5 +1,5 @@
 export interface Prediction {
-  source: 'history' | 'manual';
+  source: 'history';
   cycleDays: number;
   lastBoughtAt: string;
   dueAt: string;
@@ -41,6 +41,7 @@ export interface HouseholdSummary {
 }
 
 export interface AppState {
+  me: { id: string; displayName: string };
   households: HouseholdSummary[];
   selected: {
     id: string;
@@ -52,8 +53,10 @@ export interface AppState {
     recentBought: Array<{
       id: string;
       name: string;
+      memo: string;
       boughtAt: string;
       boughtByName: string | null;
+      storeName: string | null;
     }>;
     members: Array<{ id: string; displayName: string; role: string }>;
   } | null;

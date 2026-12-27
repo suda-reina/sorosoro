@@ -24,6 +24,20 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function isRealCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
 const INVITE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 function generateInviteCode(): string {
   const bytes = randomBytes(10);
@@ -138,8 +152,26 @@ export function createApp(db: DatabaseSync) {
 
   app.use('/api', requireUser);
 
+  app.patch('/api/me', (req: AuthedRequest, res) => {
+    const parsed = z
+      .object({ displayName: z.string().trim().min(1).max(40) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ユーザー名を入力してください' });
+      return;
+    }
+    db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(
+      parsed.data.displayName,
+      req.userId!,
+    );
+    res.json({ ok: true, displayName: parsed.data.displayName });
+  });
+
   // --- State -------------------------------------------------------------
   app.get('/api/state', (req: AuthedRequest, res) => {
+    const me = db
+      .prepare('SELECT id, display_name AS displayName FROM users WHERE id = ?')
+      .get(req.userId!) as { id: string; displayName: string };
     const households = db
       .prepare(
         `SELECT h.id, h.name, m.role,
@@ -161,7 +193,7 @@ export function createApp(db: DatabaseSync) {
       : null;
     const selected = households.find((h) => h.id === requested) ?? households[0];
     if (!selected) {
-      res.json({ households: [], selected: null });
+      res.json({ me, households: [], selected: null });
       return;
     }
 
@@ -183,9 +215,11 @@ export function createApp(db: DatabaseSync) {
       .all(householdId);
     const recentBought = db
       .prepare(
-        `SELECT i.id, i.name, i.bought_at AS boughtAt, u.display_name AS boughtByName
+        `SELECT i.id, i.name, i.memo, i.bought_at AS boughtAt,
+                u.display_name AS boughtByName, s.name AS storeName
            FROM items i
            LEFT JOIN users u ON u.id = i.bought_by
+           LEFT JOIN stores s ON s.id = i.store_id
           WHERE i.household_id = ? AND i.bought_at IS NOT NULL
           ORDER BY i.bought_at DESC LIMIT 30`,
       )
@@ -234,15 +268,16 @@ export function createApp(db: DatabaseSync) {
         emoji: favorite.emoji,
         cycleDays: favorite.cycleDays,
         lastBoughtDate: favorite.lastBoughtDate,
+        // cycleDays is only a rough guide for display. Prediction uses
+        // actual purchase intervals only.
         prediction: predict({
           purchaseDates: purchases.map((p) => p.boughtAt),
-          cycleDays: favorite.cycleDays,
-          lastBoughtDate: favorite.lastBoughtDate,
         }),
       };
     });
 
     res.json({
+      me,
       households: households.map((h) => ({
         id: h.id,
         name: h.name,
@@ -621,14 +656,51 @@ export function createApp(db: DatabaseSync) {
     res.json({ ok: true });
   });
 
-  app.delete('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
+  app.patch('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
     if (!requireMember(req, res, req.params.id)) return;
+    const parsed = z
+      .object({ memo: z.string().trim().max(200) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'メモを確認してください' });
+      return;
+    }
     const result = db
-      .prepare('DELETE FROM items WHERE id = ? AND household_id = ?')
-      .run(req.params.itemId, req.params.id);
+      .prepare('UPDATE items SET memo = ? WHERE id = ? AND household_id = ?')
+      .run(parsed.data.memo, req.params.itemId, req.params.id);
     if (Number(result.changes) === 0) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
+    if (!requireMember(req, res, req.params.id)) return;
+    // Deleting is not buying: remove any purchase-history row for this
+    // item too, so a deleted history entry cannot affect prediction.
+    db.exec('BEGIN');
+    try {
+      const result = db
+        .prepare('DELETE FROM items WHERE id = ? AND household_id = ?')
+        .run(req.params.itemId, req.params.id);
+      if (Number(result.changes) === 0) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: '品物が見つかりません' });
+        return;
+      }
+      db.prepare('DELETE FROM purchases WHERE household_id = ? AND item_id = ?').run(
+        req.params.id,
+        req.params.itemId,
+      );
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Transaction may already be closed.
+      }
+      throw error;
     }
     res.json({ ok: true });
   });
@@ -642,7 +714,7 @@ export function createApp(db: DatabaseSync) {
     lastBoughtDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
-      .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)), {
+      .refine(isRealCalendarDate, {
         message: '日付が正しくありません',
       })
       .nullable()

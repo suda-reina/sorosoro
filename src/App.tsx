@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import {
   api,
   savedHouseholdId,
   saveHouseholdId,
   type AppState,
   type Favorite,
+  type Item,
 } from './api';
 
 const STORE_CANDIDATES = [
@@ -14,9 +23,11 @@ const STORE_CANDIDATES = [
   { name: 'コンビニ', emoji: '🏪' },
 ];
 
+/** cycleDays is a rough guide for display only; prediction never uses it. */
 const FAVORITE_CANDIDATES = [
   { name: 'ティッシュ', emoji: '🧻', cycleDays: 14 },
   { name: 'トイレットペーパー', emoji: '🧻', cycleDays: 21 },
+  { name: '歯磨き粉', emoji: '🪥', cycleDays: 45 },
   { name: 'ゴミ袋', emoji: '🗑️', cycleDays: 30 },
   { name: '洗剤', emoji: '🧴', cycleDays: 30 },
   { name: 'シャンプー', emoji: '🫧', cycleDays: 30 },
@@ -25,18 +36,163 @@ const FAVORITE_CANDIDATES = [
   { name: '米', emoji: '🍚', cycleDays: 30 },
 ];
 
+type Tab = 'list' | 'favorites' | 'history';
+type HistoryItem = NonNullable<AppState['selected']>['recentBought'][number];
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('ja-JP', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Row with iOS-style swipe-to-delete: swipe right-to-left to reveal the
+ * red 削除 button, then tap it. Used by every screen for consistency.
+ */
+function SwipeDeleteRow({
+  children,
+  onDelete,
+  deleteLabel,
+}: {
+  children: ReactNode;
+  onDelete: () => void;
+  deleteLabel: string;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [open, setOpen] = useState(false);
+  const startX = useRef<number | null>(null);
+  const startOffset = useRef(0);
+  const moved = useRef(false);
+  const REVEAL = 84;
+
+  function onPointerDown(event: ReactPointerEvent) {
+    startX.current = event.clientX;
+    startOffset.current = open ? -REVEAL : 0;
+    moved.current = false;
+  }
+
+  function onPointerMove(event: ReactPointerEvent) {
+    if (startX.current === null) return;
+    const delta = event.clientX - startX.current;
+    if (Math.abs(delta) > 6) moved.current = true;
+    const next = Math.max(-REVEAL, Math.min(0, startOffset.current + delta));
+    setOffset(next);
+  }
+
+  function onPointerUp() {
+    if (startX.current === null) return;
+    startX.current = null;
+    const shouldOpen = offset < -REVEAL / 2;
+    setOpen(shouldOpen);
+    setOffset(shouldOpen ? -REVEAL : 0);
+  }
+
+  return (
+    <div className="swipe-row">
+      <button
+        type="button"
+        className="swipe-delete"
+        aria-label={deleteLabel}
+        onFocus={() => {
+          setOpen(true);
+          setOffset(-REVEAL);
+        }}
+        onClick={() => {
+          setOpen(false);
+          setOffset(0);
+          onDelete();
+        }}
+      >
+        削除
+      </button>
+      <div
+        className="swipe-content"
+        style={{ transform: `translateX(${offset}px)` }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onClickCapture={(event) => {
+          // A swipe should not also trigger the row's tap action.
+          if (moved.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            moved.current = false;
+          } else if (open) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+            setOffset(0);
+          }
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Sheet({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <section
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="sheet-header">
+          <h2>{title}</h2>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="閉じる">
+            ✕
+          </button>
+        </div>
+        {children}
+      </section>
+    </div>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [tab, setTab] = useState<Tab>('list');
   const [selectedStoreId, setSelectedStoreId] = useState<string | 'all'>('all');
-  const [itemName, setItemName] = useState('');
-  const [itemStoreId, setItemStoreId] = useState<string>('');
-  const [alsoFavorite, setAlsoFavorite] = useState(false);
   const [showHouseholds, setShowHouseholds] = useState(false);
   const [householdName, setHouseholdName] = useState('うちのリスト');
   const [joinCode, setJoinCode] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [showAddItem, setShowAddItem] = useState(false);
+  const [itemName, setItemName] = useState('');
+  const [itemMemo, setItemMemo] = useState('');
+  const [itemStoreId, setItemStoreId] = useState<string>('');
+  const [alsoFavorite, setAlsoFavorite] = useState(false);
+  const [memoItem, setMemoItem] = useState<Item | null>(null);
+  const [memoText, setMemoText] = useState('');
   const [editingFavorite, setEditingFavorite] = useState<Favorite | null>(null);
   const [undoItemId, setUndoItemId] = useState<string | null>(null);
   const undoTimer = useRef<number | null>(null);
@@ -48,6 +204,7 @@ export default function App() {
     const query = id ? `?householdId=${encodeURIComponent(id)}` : '';
     const data = await api<AppState>(`/api/state${query}`);
     setState(data);
+    setDisplayName(data.me.displayName);
     if (data.selected) {
       saveHouseholdId(data.selected.id);
       setItemStoreId((current) =>
@@ -62,17 +219,14 @@ export default function App() {
     load().catch((e: Error) => setError(e.message));
   }, [load]);
 
-  const run = useCallback(
-    async (action: () => Promise<void>) => {
-      setError('');
-      try {
-        await action();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : '失敗しました');
-      }
-    },
-    [],
-  );
+  const run = useCallback(async (action: () => Promise<void>) => {
+    setError('');
+    try {
+      await action();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '失敗しました');
+    }
+  }, []);
 
   const visibleItems = useMemo(() => {
     if (!selected) return [];
@@ -90,6 +244,18 @@ export default function App() {
       ),
     [selected],
   );
+
+  async function saveDisplayName() {
+    if (!displayName.trim()) return;
+    await run(async () => {
+      await api('/api/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ displayName: displayName.trim() }),
+      });
+      setNotice('ユーザー名を保存しました');
+      await load(selected?.id);
+    });
+  }
 
   async function createHousehold() {
     await run(async () => {
@@ -138,13 +304,16 @@ export default function App() {
           body: JSON.stringify({
             name: itemName.trim(),
             storeId: itemStoreId || null,
+            memo: itemMemo.trim(),
             alsoFavorite,
           }),
         },
       );
       setNotice(result.already ? 'すでにリストにあります' : 'リストに追加しました');
       setItemName('');
+      setItemMemo('');
       setAlsoFavorite(false);
+      setShowAddItem(false);
       await load(selected.id);
     });
   }
@@ -190,6 +359,30 @@ export default function App() {
         body: JSON.stringify({}),
       });
       setUndoItemId(null);
+      setNotice('リストに戻しました');
+      await load(selected.id);
+    });
+  }
+
+  async function deleteItem(itemId: string) {
+    if (!selected) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/items/${itemId}`, {
+        method: 'DELETE',
+      });
+      setNotice('削除しました');
+      await load(selected.id);
+    });
+  }
+
+  async function saveMemo() {
+    if (!selected || !memoItem) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/items/${memoItem.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ memo: memoText.trim() }),
+      });
+      setMemoItem(null);
       await load(selected.id);
     });
   }
@@ -203,8 +396,8 @@ export default function App() {
           name: candidate.name,
           emoji: candidate.emoji,
           storeId: selected.stores[0]?.id ?? null,
+          // Rough guide for display only; prediction ignores this value.
           cycleDays: candidate.cycleDays,
-          lastBoughtDate: new Date().toISOString().slice(0, 10),
         }),
       });
       await load(selected.id);
@@ -229,6 +422,17 @@ export default function App() {
     });
   }
 
+  async function deleteFavorite(favoriteId: string) {
+    if (!selected) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/favorites/${favoriteId}`, {
+        method: 'DELETE',
+      });
+      setNotice('削除しました');
+      await load(selected.id);
+    });
+  }
+
   if (!state) {
     return (
       <main className="shell">
@@ -239,13 +443,26 @@ export default function App() {
 
   if (!selected) {
     return (
-      <main className="shell">
+      <main className="shell scroll-shell">
         <header className="hero">
           <p className="eyebrow">買い忘れ防止</p>
           <h1>そろそろ</h1>
           <p>なくなりそうなものを、忘れる前に1タップ。</p>
         </header>
         {error && <p className="alert">{error}</p>}
+        <section className="card">
+          <h2>ユーザー名</h2>
+          <label>
+            ユーザー名
+            <input
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="例：れいな"
+              maxLength={40}
+            />
+          </label>
+          <button onClick={saveDisplayName}>保存</button>
+        </section>
         <section className="card">
           <h2>家庭のリストを作る</h2>
           <label>
@@ -275,24 +492,449 @@ export default function App() {
     );
   }
 
+  const storeName = (storeId: string | null) =>
+    selected.stores.find((store) => store.id === storeId)?.name ?? '店未定';
+
   return (
-    <main className="shell">
+    <main className="shell app-shell">
       <header className="topbar">
         <button
           className="household-button"
-          onClick={() => setShowHouseholds((value) => !value)}
-          aria-expanded={showHouseholds}
+          onClick={() => setShowHouseholds(true)}
+          aria-haspopup="dialog"
         >
           🏠 {selected.name} <span aria-hidden>⌄</span>
         </button>
-        <span className="muted">{selected.members.length}人で共有中</span>
+        <span className="muted">
+          {state.me.displayName}・{selected.members.length}人で共有中
+        </span>
       </header>
 
+      {error && <p className="alert">{error}</p>}
+      {notice && <p className="notice">{notice}</p>}
+
+      <div className="tab-panel">
+        {tab === 'list' && (
+          <section aria-label="店ごとの買い物リスト">
+            <button className="primary add-button" onClick={() => setShowAddItem(true)}>
+              ＋ 買うものを追加
+            </button>
+
+            <div className="store-chips" role="tablist" aria-label="店の切り替え">
+              <button
+                role="tab"
+                aria-selected={selectedStoreId === 'all'}
+                className={selectedStoreId === 'all' ? 'chip active' : 'chip'}
+                onClick={() => setSelectedStoreId('all')}
+              >
+                全部 {selected.items.length}
+              </button>
+              {selected.stores.map((store) => (
+                <button
+                  key={store.id}
+                  role="tab"
+                  aria-selected={selectedStoreId === store.id}
+                  className={selectedStoreId === store.id ? 'chip active' : 'chip'}
+                  onClick={() => setSelectedStoreId(store.id)}
+                >
+                  {store.emoji} {store.name}{' '}
+                  {selected.items.filter((item) => item.storeId === store.id).length}
+                </button>
+              ))}
+            </div>
+
+            {selected.stores.length === 0 && (
+              <div className="card">
+                <h2>まず買う店を追加</h2>
+                <div className="chip-wrap">
+                  {STORE_CANDIDATES.map((store) => (
+                    <button
+                      key={store.name}
+                      className="chip"
+                      onClick={() => addStore(store.name, store.emoji)}
+                    >
+                      {store.emoji} {store.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {soonFavorites.length > 0 && (
+              <div className="card soon" aria-label="そろそろなくなりそう">
+                <h2>そろそろなくなりそう</h2>
+                <div className="stack">
+                  {soonFavorites.map((favorite) => (
+                    <div key={favorite.id} className="soon-row">
+                      <span>
+                        {favorite.emoji} {favorite.name}
+                        <small>
+                          {favorite.prediction!.daysLeft <= 0
+                            ? 'もう切れているかも'
+                            : `あと${favorite.prediction!.daysLeft}日くらい`}
+                        </small>
+                      </span>
+                      <button onClick={() => addFavoriteToList(favorite)}>リストへ</button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {visibleItems.length === 0 ? (
+              <p className="empty">買うものはありません</p>
+            ) : (
+              <ul className="row-list">
+                {visibleItems.map((item) => (
+                  <li key={item.id}>
+                    <SwipeDeleteRow
+                      deleteLabel={`${item.name}を削除`}
+                      onDelete={() => deleteItem(item.id)}
+                    >
+                      <div className="row">
+                        <button
+                          className="check-button"
+                          onClick={() => buyItem(item.id)}
+                          aria-label={`${item.name}を買った`}
+                        >
+                          <span className="check" aria-hidden />
+                        </button>
+                        <span className="row-main">
+                          <span className="row-title">{item.name}</span>
+                          <small>
+                            {storeName(item.storeId)}
+                            {item.addedByName ? ` ・ ${item.addedByName}が追加` : ''}
+                          </small>
+                          {item.memo ? (
+                            <button
+                              className="memo-text"
+                              onClick={() => {
+                                setMemoItem(item);
+                                setMemoText(item.memo);
+                              }}
+                            >
+                              {item.memo}
+                            </button>
+                          ) : (
+                            <button
+                              className="memo-add"
+                              onClick={() => {
+                                setMemoItem(item);
+                                setMemoText('');
+                              }}
+                            >
+                              ＋メモ
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    </SwipeDeleteRow>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {tab === 'favorites' && (
+          <section aria-label="いつも買うもの">
+            <h2 className="section-title">いつも買うもの</h2>
+            <p className="muted section-note">
+              タップでリストに追加。予測は実際に買った間隔だけで計算します。
+            </p>
+            {selected.favorites.length === 0 ? (
+              <p className="empty">まだ登録がありません</p>
+            ) : (
+              <ul className="row-list">
+                {selected.favorites.map((favorite) => (
+                  <li key={favorite.id}>
+                    <SwipeDeleteRow
+                      deleteLabel={`${favorite.name}を削除`}
+                      onDelete={() => deleteFavorite(favorite.id)}
+                    >
+                      <div className="row">
+                        <button
+                          className="row-main-button"
+                          onClick={() => addFavoriteToList(favorite)}
+                        >
+                          <span className="row-title">
+                            {favorite.emoji} {favorite.name}
+                          </span>
+                          <small>
+                            {storeName(favorite.storeId)}
+                            {favorite.cycleDays
+                              ? ` ・ 目安${favorite.cycleDays}日`
+                              : ''}
+                            {favorite.prediction
+                              ? ` ・ あと${Math.max(favorite.prediction.daysLeft, 0)}日くらい`
+                              : ' ・ 購入履歴で予測'}
+                          </small>
+                        </button>
+                        <button
+                          className="icon-button"
+                          onClick={() => setEditingFavorite(favorite)}
+                          aria-label={`${favorite.name}を編集`}
+                        >
+                          ✏️
+                        </button>
+                      </div>
+                    </SwipeDeleteRow>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h3 className="section-subtitle">候補から登録</h3>
+            <div className="chip-wrap">
+              {FAVORITE_CANDIDATES.filter(
+                (candidate) =>
+                  !selected.favorites.some((favorite) => favorite.name === candidate.name),
+              ).map((candidate) => (
+                <button
+                  key={candidate.name}
+                  className="chip"
+                  onClick={() => addFavoriteCandidate(candidate)}
+                >
+                  ＋ {candidate.emoji} {candidate.name}（目安{candidate.cycleDays}日）
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {tab === 'history' && (
+          <section aria-label="買った履歴">
+            <h2 className="section-title">買った履歴</h2>
+            {selected.recentBought.length === 0 ? (
+              <p className="empty">まだ履歴がありません</p>
+            ) : (
+              <ul className="row-list">
+                {selected.recentBought.map((item: HistoryItem) => (
+                  <li key={item.id}>
+                    <SwipeDeleteRow
+                      deleteLabel={`${item.name}の履歴を削除`}
+                      onDelete={() => deleteItem(item.id)}
+                    >
+                      <div className="row">
+                        <span className="row-main">
+                          <span className="row-title">{item.name}</span>
+                          <small>
+                            {formatDateTime(item.boughtAt)}
+                            {item.storeName ? ` ・ ${item.storeName}` : ''}
+                            {item.boughtByName ? ` ・ ${item.boughtByName}が購入` : ''}
+                          </small>
+                          {item.memo && <small>{item.memo}</small>}
+                        </span>
+                        <button className="small" onClick={() => restoreItem(item.id)}>
+                          リストに戻す
+                        </button>
+                      </div>
+                    </SwipeDeleteRow>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+
+      <nav className="bottom-tabs" aria-label="画面切り替え">
+        <button
+          className={tab === 'list' ? 'tab active' : 'tab'}
+          aria-current={tab === 'list' ? 'page' : undefined}
+          onClick={() => setTab('list')}
+        >
+          <span aria-hidden>🛒</span>
+          リスト
+        </button>
+        <button
+          className={tab === 'favorites' ? 'tab active' : 'tab'}
+          aria-current={tab === 'favorites' ? 'page' : undefined}
+          onClick={() => setTab('favorites')}
+        >
+          <span aria-hidden>⭐</span>
+          いつも買うもの
+        </button>
+        <button
+          className={tab === 'history' ? 'tab active' : 'tab'}
+          aria-current={tab === 'history' ? 'page' : undefined}
+          onClick={() => setTab('history')}
+        >
+          <span aria-hidden>🕘</span>
+          買った履歴
+        </button>
+      </nav>
+
+      {showAddItem && (
+        <Sheet title="買うものを追加" onClose={() => setShowAddItem(false)}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void addItem();
+            }}
+          >
+            <label>
+              品名
+              <input
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                placeholder="例：ティッシュ"
+                autoFocus
+                maxLength={80}
+              />
+            </label>
+            <label>
+              買う店
+              <select
+                value={itemStoreId}
+                onChange={(e) => setItemStoreId(e.target.value)}
+              >
+                <option value="">店未定</option>
+                {selected.stores.map((store) => (
+                  <option key={store.id} value={store.id}>
+                    {store.emoji} {store.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              メモ（任意）
+              <input
+                value={itemMemo}
+                onChange={(e) => setItemMemo(e.target.value)}
+                placeholder="例：5個パック、安い方"
+                maxLength={200}
+              />
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={alsoFavorite}
+                onChange={(e) => setAlsoFavorite(e.target.checked)}
+              />
+              いつも買うものにも登録
+            </label>
+            <button className="primary wide" type="submit" disabled={!itemName.trim()}>
+              追加
+            </button>
+          </form>
+        </Sheet>
+      )}
+
+      {memoItem && (
+        <Sheet title={`${memoItem.name}のメモ`} onClose={() => setMemoItem(null)}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveMemo();
+            }}
+          >
+            <label>
+              メモ
+              <input
+                value={memoText}
+                onChange={(e) => setMemoText(e.target.value)}
+                placeholder="例：5個パック、安い方"
+                autoFocus
+                maxLength={200}
+              />
+            </label>
+            <button className="primary wide" type="submit">
+              保存
+            </button>
+          </form>
+        </Sheet>
+      )}
+
+      {editingFavorite && (
+        <Sheet
+          title={`${editingFavorite.name}を編集`}
+          onClose={() => setEditingFavorite(null)}
+        >
+          <label>
+            品名
+            <input
+              value={editingFavorite.name}
+              onChange={(e) =>
+                setEditingFavorite({ ...editingFavorite, name: e.target.value })
+              }
+              maxLength={80}
+            />
+          </label>
+          <label>
+            買う店
+            <select
+              value={editingFavorite.storeId ?? ''}
+              onChange={(e) =>
+                setEditingFavorite({
+                  ...editingFavorite,
+                  storeId: e.target.value || null,
+                })
+              }
+            >
+              <option value="">店未定</option>
+              {selected.stores.map((store) => (
+                <option key={store.id} value={store.id}>
+                  {store.emoji} {store.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            目安の日数（予測には使いません）
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              value={editingFavorite.cycleDays ?? ''}
+              onChange={(e) =>
+                setEditingFavorite({
+                  ...editingFavorite,
+                  cycleDays: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+            />
+          </label>
+          <button
+            className="primary wide"
+            onClick={saveFavorite}
+            disabled={!editingFavorite.name.trim()}
+          >
+            保存
+          </button>
+        </Sheet>
+      )}
+
       {showHouseholds && (
-        <section className="card" aria-label="家庭のリスト">
+        <Sheet title="家庭のリスト" onClose={() => setShowHouseholds(false)}>
+          <label>
+            ユーザー名
+            <span className="inline-form">
+              <input
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="例：れいな"
+                maxLength={40}
+              />
+              <button type="button" onClick={saveDisplayName}>
+                保存
+              </button>
+            </span>
+          </label>
+
+          <h3 className="section-subtitle">メンバー</h3>
+          <ul className="member-list">
+            {selected.members.map((member) => (
+              <li key={member.id}>
+                {member.displayName}
+                {member.id === state.me.id ? '（自分）' : ''}
+                {member.role === 'owner' ? ' ・ 作った人' : ''}
+              </li>
+            ))}
+          </ul>
+
           {state.households.length > 1 && (
             <>
-              <h2>参加している家庭</h2>
+              <h3 className="section-subtitle">参加している家庭</h3>
               <div className="stack">
                 {state.households.map((household) => (
                   <button
@@ -313,7 +955,8 @@ export default function App() {
               </div>
             </>
           )}
-          <h2>家族を招待</h2>
+
+          <h3 className="section-subtitle">家族を招待</h3>
           {inviteCode ? (
             <p>
               招待コード：<strong className="invite-code">{inviteCode}</strong>
@@ -336,264 +979,30 @@ export default function App() {
               招待コードを作り直す
             </button>
           )}
-          <h2>別の家庭に参加</h2>
+
+          <h3 className="section-subtitle">別の家庭に参加</h3>
           <div className="inline-form">
             <input
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               placeholder="招待コード"
               autoCapitalize="characters"
+              aria-label="招待コード"
             />
             <button onClick={joinHousehold}>参加</button>
           </div>
-          <h2>新しい家庭のリスト</h2>
+
+          <h3 className="section-subtitle">新しい家庭のリスト</h3>
           <div className="inline-form">
             <input
               value={householdName}
               onChange={(e) => setHouseholdName(e.target.value)}
+              aria-label="リスト名"
             />
             <button onClick={createHousehold}>作る</button>
           </div>
-        </section>
+        </Sheet>
       )}
-
-      {error && <p className="alert">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
-
-      <section aria-label="店ごとの買い物リスト">
-        <div className="store-chips" role="tablist" aria-label="店の切り替え">
-          <button
-            role="tab"
-            aria-selected={selectedStoreId === 'all'}
-            className={selectedStoreId === 'all' ? 'chip active' : 'chip'}
-            onClick={() => setSelectedStoreId('all')}
-          >
-            全部 {selected.items.length}
-          </button>
-          {selected.stores.map((store) => (
-            <button
-              key={store.id}
-              role="tab"
-              aria-selected={selectedStoreId === store.id}
-              className={selectedStoreId === store.id ? 'chip active' : 'chip'}
-              onClick={() => setSelectedStoreId(store.id)}
-            >
-              {store.emoji} {store.name}{' '}
-              {selected.items.filter((item) => item.storeId === store.id).length}
-            </button>
-          ))}
-        </div>
-
-        {selected.stores.length === 0 && (
-          <div className="card">
-            <h2>まず買う店を追加</h2>
-            <div className="chip-wrap">
-              {STORE_CANDIDATES.map((store) => (
-                <button
-                  key={store.name}
-                  className="chip"
-                  onClick={() => addStore(store.name, store.emoji)}
-                >
-                  {store.emoji} {store.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {visibleItems.length === 0 ? (
-          <p className="empty">買うものはありません</p>
-        ) : (
-          <ul className="item-list">
-            {visibleItems.map((item) => (
-              <li key={item.id}>
-                <button className="item-row" onClick={() => buyItem(item.id)}>
-                  <span className="check" aria-hidden />
-                  <span className="item-main">
-                    <span>{item.name}</span>
-                    <small>
-                      {selected.stores.find((store) => store.id === item.storeId)?.name ??
-                        '店未定'}
-                      {item.addedByName ? ` ・ ${item.addedByName}が追加` : ''}
-                    </small>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {soonFavorites.length > 0 && (
-        <section className="card soon" aria-label="そろそろなくなりそう">
-          <h2>そろそろなくなりそう</h2>
-          <div className="stack">
-            {soonFavorites.map((favorite) => (
-              <div key={favorite.id} className="soon-row">
-                <span>
-                  {favorite.emoji} {favorite.name}
-                  <small>
-                    {favorite.prediction!.daysLeft <= 0
-                      ? 'もう切れているかも'
-                      : `あと${favorite.prediction!.daysLeft}日くらい`}
-                  </small>
-                </span>
-                <button onClick={() => addFavoriteToList(favorite)}>リストへ</button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <section aria-label="いつも買うもの">
-        <h2>いつも買うもの</h2>
-        <p className="muted">タップでリストに追加。長押しの代わりに「編集」で周期を変えられます。</p>
-        <div className="favorite-grid">
-          {selected.favorites.map((favorite) => (
-            <div key={favorite.id} className="favorite-card">
-              <button className="favorite-main" onClick={() => addFavoriteToList(favorite)}>
-                <span className="favorite-emoji">{favorite.emoji}</span>
-                <span>{favorite.name}</span>
-                <small>
-                  {favorite.prediction
-                    ? `あと${Math.max(favorite.prediction.daysLeft, 0)}日くらい`
-                    : '周期未設定'}
-                </small>
-              </button>
-              <button className="small" onClick={() => setEditingFavorite(favorite)}>
-                編集
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="chip-wrap">
-          {FAVORITE_CANDIDATES.filter(
-            (candidate) =>
-              !selected.favorites.some((favorite) => favorite.name === candidate.name),
-          ).map((candidate) => (
-            <button
-              key={candidate.name}
-              className="chip"
-              onClick={() => addFavoriteCandidate(candidate)}
-            >
-              ＋ {candidate.emoji} {candidate.name}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {editingFavorite && (
-        <section className="card" aria-label="いつも買うものを編集">
-          <h2>{editingFavorite.name}を編集</h2>
-          <label>
-            買う店
-            <select
-              value={editingFavorite.storeId ?? ''}
-              onChange={(e) =>
-                setEditingFavorite({
-                  ...editingFavorite,
-                  storeId: e.target.value || null,
-                })
-              }
-            >
-              <option value="">店未定</option>
-              {selected.stores.map((store) => (
-                <option key={store.id} value={store.id}>
-                  {store.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            何日くらい持つか
-            <input
-              type="number"
-              min={1}
-              max={3650}
-              value={editingFavorite.cycleDays ?? ''}
-              onChange={(e) =>
-                setEditingFavorite({
-                  ...editingFavorite,
-                  cycleDays: e.target.value ? Number(e.target.value) : null,
-                })
-              }
-            />
-          </label>
-          <label>
-            前回買った日
-            <input
-              type="date"
-              value={editingFavorite.lastBoughtDate ?? ''}
-              onChange={(e) =>
-                setEditingFavorite({
-                  ...editingFavorite,
-                  lastBoughtDate: e.target.value || null,
-                })
-              }
-            />
-          </label>
-          <div className="inline-form">
-            <button className="primary" onClick={saveFavorite}>
-              保存
-            </button>
-            <button onClick={() => setEditingFavorite(null)}>閉じる</button>
-          </div>
-        </section>
-      )}
-
-      {selected.recentBought.length > 0 && (
-        <section aria-label="最近買ったもの">
-          <h2>最近買ったもの</h2>
-          <ul className="recent-list">
-            {selected.recentBought.slice(0, 5).map((item) => (
-              <li key={item.id}>
-                <span>{item.name}</span>
-                <button className="small" onClick={() => restoreItem(item.id)}>
-                  戻す
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <form
-        className="add-bar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void addItem();
-        }}
-      >
-        <input
-          value={itemName}
-          onChange={(e) => setItemName(e.target.value)}
-          placeholder="買うものを追加"
-          aria-label="買うもの"
-        />
-        <select
-          value={itemStoreId}
-          onChange={(e) => setItemStoreId(e.target.value)}
-          aria-label="買う店"
-        >
-          <option value="">店未定</option>
-          {selected.stores.map((store) => (
-            <option key={store.id} value={store.id}>
-              {store.name}
-            </option>
-          ))}
-        </select>
-        <button className="primary" type="submit">
-          追加
-        </button>
-        <label className="also-favorite">
-          <input
-            type="checkbox"
-            checked={alsoFavorite}
-            onChange={(e) => setAlsoFavorite(e.target.checked)}
-          />
-          いつも買うものにも登録
-        </label>
-      </form>
 
       {undoItemId && (
         <div className="toast" role="status">

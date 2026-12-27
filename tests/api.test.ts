@@ -190,11 +190,10 @@ describe('api', () => {
       .get(`/api/state?householdId=${householdId}`)
       .set('Authorization', `Bearer ${alice}`)
       .expect(200);
-    // Prediction falls back to the manual last-bought date, not the
-    // restored purchase.
-    expect(state.body.selected.favorites[0].prediction.lastBoughtAt).toContain(
-      '2026-01-01',
-    );
+    // Prediction uses actual purchase intervals only. The restored
+    // purchase is removed from history, and the guide cycle / manual
+    // last-bought date must not produce a prediction on their own.
+    expect(state.body.selected.favorites[0].prediction).toBeNull();
   });
 
   it('rejects invalid calendar dates', async () => {
@@ -207,11 +206,120 @@ describe('api', () => {
     await request(app)
       .post(`/api/households/${created.body.id}/favorites`)
       .set('Authorization', `Bearer ${alice}`)
-      .send({ name: '洗剤', cycleDays: 30, lastBoughtDate: '2026-99-99' })
+      .send({ name: '洗剤', cycleDays: 30, lastBoughtDate: '2026-02-31' })
       .expect(400);
   });
 
   it('requires authentication', async () => {
     await request(app).get('/api/state').expect(401);
+  });
+
+  it('updates the display name and shows it for members and items', async () => {
+    const alice = await createUser(app, 'メンバー');
+    await request(app)
+      .patch('/api/me')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ displayName: 'れいな' })
+      .expect(200);
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: '牛乳', memo: '低脂肪' })
+      .expect(201);
+    const state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.me.displayName).toBe('れいな');
+    expect(state.body.selected.members[0].displayName).toBe('れいな');
+    expect(state.body.selected.items[0].addedByName).toBe('れいな');
+    expect(state.body.selected.items[0].memo).toBe('低脂肪');
+  });
+
+  it('edits an item memo and rejects other households', async () => {
+    const alice = await createUser(app, 'Alice');
+    const carol = await createUser(app, 'Carol');
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    const item = await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'ティッシュ' })
+      .expect(201);
+    await request(app)
+      .patch(`/api/households/${householdId}/items/${item.body.id}`)
+      .set('Authorization', `Bearer ${carol}`)
+      .send({ memo: '勝手なメモ' })
+      .expect(404);
+    await request(app)
+      .patch(`/api/households/${householdId}/items/${item.body.id}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ memo: '5個パック' })
+      .expect(200);
+    const state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.items[0].memo).toBe('5個パック');
+  });
+
+  it('deleting a history item removes its purchase from prediction', async () => {
+    const alice = await createUser(app, 'Alice');
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    const favorite = await request(app)
+      .post(`/api/households/${householdId}/favorites`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'ティッシュ', cycleDays: 14 })
+      .expect(201);
+
+    async function buyOnce() {
+      const item = await request(app)
+        .post(`/api/households/${householdId}/items`)
+        .set('Authorization', `Bearer ${alice}`)
+        .send({ name: 'ティッシュ', favoriteId: favorite.body.id })
+        .expect(201);
+      await request(app)
+        .post(`/api/households/${householdId}/items/${item.body.id}/buy`)
+        .set('Authorization', `Bearer ${alice}`)
+        .send({})
+        .expect(200);
+      return item.body.id as string;
+    }
+
+    const firstId = await buyOnce();
+    await buyOnce();
+    let state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.recentBought).toHaveLength(2);
+    expect(state.body.selected.recentBought[0].boughtByName).toBe('Alice');
+
+    // Swipe-delete on the history tab: the purchase must not remain.
+    await request(app)
+      .delete(`/api/households/${householdId}/items/${firstId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.recentBought).toHaveLength(1);
+    expect(state.body.selected.items).toHaveLength(0);
   });
 });
