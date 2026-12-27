@@ -219,7 +219,7 @@ describe('api', () => {
     await request(app)
       .patch('/api/me')
       .set('Authorization', `Bearer ${alice}`)
-      .send({ displayName: 'れいな' })
+      .send({ displayName: 'ユーザー名' })
       .expect(200);
     const created = await request(app)
       .post('/api/households')
@@ -236,9 +236,9 @@ describe('api', () => {
       .get(`/api/state?householdId=${householdId}`)
       .set('Authorization', `Bearer ${alice}`)
       .expect(200);
-    expect(state.body.me.displayName).toBe('れいな');
-    expect(state.body.selected.members[0].displayName).toBe('れいな');
-    expect(state.body.selected.items[0].addedByName).toBe('れいな');
+    expect(state.body.me.displayName).toBe('ユーザー名');
+    expect(state.body.selected.members[0].displayName).toBe('ユーザー名');
+    expect(state.body.selected.items[0].addedByName).toBe('ユーザー名');
     expect(state.body.selected.items[0].memo).toBe('低脂肪');
   });
 
@@ -321,5 +321,92 @@ describe('api', () => {
       .expect(200);
     expect(state.body.selected.recentBought).toHaveLength(1);
     expect(state.body.selected.items).toHaveLength(0);
+  });
+
+  it('suggests frequently bought unregistered items and re-suggests after dismissal', async () => {
+    const alice = await createUser(app, 'Alice');
+    const carol = await createUser(app, 'Carol');
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    const store = await request(app)
+      .post(`/api/households/${householdId}/stores`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: 'スーパー' })
+      .expect(201);
+
+    async function buyMilk() {
+      const item = await request(app)
+        .post(`/api/households/${householdId}/items`)
+        .set('Authorization', `Bearer ${alice}`)
+        .send({ name: '牛乳', storeId: store.body.id })
+        .expect(201);
+      await request(app)
+        .post(`/api/households/${householdId}/items/${item.body.id}/buy`)
+        .set('Authorization', `Bearer ${alice}`)
+        .send({})
+        .expect(200);
+    }
+
+    await buyMilk();
+    await buyMilk();
+    let state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.frequentSuggestions).toHaveLength(0);
+
+    await buyMilk();
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.frequentSuggestions).toHaveLength(1);
+    expect(state.body.selected.frequentSuggestions[0]).toMatchObject({
+      name: '牛乳',
+      storeId: store.body.id,
+      purchaseCount: 3,
+    });
+
+    // Other households cannot dismiss this household's suggestion.
+    await request(app)
+      .post(`/api/households/${householdId}/favorite-suggestions/dismiss`)
+      .set('Authorization', `Bearer ${carol}`)
+      .send({ normalizedName: '牛乳', storeId: store.body.id })
+      .expect(404);
+
+    await request(app)
+      .post(`/api/households/${householdId}/favorite-suggestions/dismiss`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ normalizedName: '牛乳', storeId: store.body.id })
+      .expect(200);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.frequentSuggestions).toHaveLength(0);
+
+    // Buying it again brings the suggestion back.
+    await buyMilk();
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.frequentSuggestions[0].purchaseCount).toBe(4);
+
+    // Registering it removes the suggestion.
+    await request(app)
+      .post(`/api/households/${householdId}/favorites`)
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ name: '牛乳', storeId: store.body.id })
+      .expect(201);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice}`)
+      .expect(200);
+    expect(state.body.selected.frequentSuggestions).toHaveLength(0);
   });
 });

@@ -82,7 +82,17 @@ export function openDatabase(path: string): DatabaseSync {
       item_id TEXT,
       store_id TEXT,
       normalized_name TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
       bought_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS favorite_suggestion_dismissals (
+      household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+      normalized_name TEXT NOT NULL,
+      store_key TEXT NOT NULL DEFAULT '',
+      dismissed_purchase_count INTEGER NOT NULL,
+      dismissed_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, normalized_name, store_key)
     );
 
     CREATE INDEX IF NOT EXISTS purchases_household_name
@@ -100,5 +110,24 @@ export function openDatabase(path: string): DatabaseSync {
   if (!columnNames.has('store_id')) {
     db.exec('ALTER TABLE purchases ADD COLUMN store_id TEXT');
   }
+  if (!columnNames.has('name')) {
+    db.exec("ALTER TABLE purchases ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS favorite_suggestion_dismissals (
+      household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+      normalized_name TEXT NOT NULL,
+      store_key TEXT NOT NULL DEFAULT '',
+      dismissed_purchase_count INTEGER NOT NULL,
+      dismissed_at TEXT NOT NULL,
+      PRIMARY KEY (household_id, normalized_name, store_key)
+    );
+    UPDATE purchases
+       SET name = COALESCE((SELECT name FROM items WHERE items.id = purchases.item_id), normalized_name)
+     WHERE name = '';
+    UPDATE purchases SET store_id = NULL
+     WHERE store_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM stores WHERE stores.id = purchases.store_id);
+  `);
   return db;
 }

@@ -195,6 +195,8 @@ export default function App() {
   const [memoText, setMemoText] = useState('');
   const [editingFavorite, setEditingFavorite] = useState<Favorite | null>(null);
   const [undoItemId, setUndoItemId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showAllFavoriteChips, setShowAllFavoriteChips] = useState(false);
   const undoTimer = useRef<number | null>(null);
 
   const selected = state?.selected ?? null;
@@ -234,6 +236,56 @@ export default function App() {
       ? selected.items
       : selected.items.filter((item) => item.storeId === selectedStoreId);
   }, [selected, selectedStoreId]);
+
+  const searchedItems = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase('ja-JP');
+    if (!query) return visibleItems;
+    return visibleItems.filter(
+      (item) =>
+        item.name.toLocaleLowerCase('ja-JP').includes(query) ||
+        item.memo.toLocaleLowerCase('ja-JP').includes(query),
+    );
+  }, [visibleItems, searchQuery]);
+
+  const groupedItems = useMemo(() => {
+    if (!selected) return [];
+    const groups = [
+      ...selected.stores.map((store) => ({
+        key: store.id,
+        label: `${store.emoji} ${store.name}`,
+        items: searchedItems.filter((item) => item.storeId === store.id),
+      })),
+      {
+        key: 'undecided',
+        label: '店未定',
+        items: searchedItems.filter((item) => item.storeId === null),
+      },
+    ];
+    return groups.filter((group) => group.items.length > 0);
+  }, [selected, searchedItems]);
+
+  const addSheetFavorites = useMemo(() => {
+    if (!selected) return [];
+    const normalize = (name: string) => name.trim().toLocaleLowerCase('ja-JP');
+    return selected.favorites
+      .filter(
+        (favorite) =>
+          !selected.items.some(
+            (item) =>
+              item.favoriteId === favorite.id ||
+              (normalize(item.name) === normalize(favorite.name) &&
+                item.storeId === favorite.storeId),
+          ),
+      )
+      .sort((a, b) => {
+        const aSoon = a.prediction?.soon ? 0 : 1;
+        const bSoon = b.prediction?.soon ? 0 : 1;
+        if (aSoon !== bSoon) return aSoon - bSoon;
+        const aDays = a.prediction?.daysLeft ?? Number.POSITIVE_INFINITY;
+        const bDays = b.prediction?.daysLeft ?? Number.POSITIVE_INFINITY;
+        return aDays - bDays || a.name.localeCompare(b.name, 'ja-JP');
+      });
+  }, [selected]);
 
   const soonFavorites = useMemo(
     () =>
@@ -433,6 +485,32 @@ export default function App() {
     });
   }
 
+  async function registerSuggestion(suggestion: NonNullable<AppState['selected']>['frequentSuggestions'][number]) {
+    if (!selected) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/favorites`, {
+        method: 'POST',
+        body: JSON.stringify({ name: suggestion.name, storeId: suggestion.storeId }),
+      });
+      setNotice(`${suggestion.name}をいつも買うものに登録しました`);
+      await load(selected.id);
+    });
+  }
+
+  async function dismissSuggestion(suggestion: NonNullable<AppState['selected']>['frequentSuggestions'][number]) {
+    if (!selected) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/favorite-suggestions/dismiss`, {
+        method: 'POST',
+        body: JSON.stringify({
+          normalizedName: suggestion.normalizedName,
+          storeId: suggestion.storeId,
+        }),
+      });
+      await load(selected.id);
+    });
+  }
+
   if (!state) {
     return (
       <main className="shell">
@@ -457,7 +535,7 @@ export default function App() {
             <input
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="例：れいな"
+              placeholder="ユーザー名"
               maxLength={40}
             />
           </label>
@@ -516,7 +594,7 @@ export default function App() {
       <div className="tab-panel">
         {tab === 'list' && (
           <section aria-label="店ごとの買い物リスト">
-            <button className="primary add-button" onClick={() => setShowAddItem(true)}>
+            <button className="primary add-button" onClick={() => { setShowAllFavoriteChips(false); setShowAddItem(true); }}>
               ＋ 買うものを追加
             </button>
 
@@ -581,57 +659,78 @@ export default function App() {
               </div>
             )}
 
-            {visibleItems.length === 0 ? (
-              <p className="empty">買うものはありません</p>
+            {selected.items.length >= 9 && (
+              <label className="search-field">
+                <span className="sr-only">品名・メモで検索</span>
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="品名・メモで検索"
+                  type="search"
+                />
+              </label>
+            )}
+
+            {searchedItems.length === 0 ? (
+              <p className="empty">
+                {searchQuery ? '見つかりませんでした' : '買うものはありません'}
+              </p>
             ) : (
-              <ul className="row-list">
-                {visibleItems.map((item) => (
-                  <li key={item.id}>
-                    <SwipeDeleteRow
-                      deleteLabel={`${item.name}を削除`}
-                      onDelete={() => deleteItem(item.id)}
-                    >
-                      <div className="row">
-                        <button
-                          className="check-button"
-                          onClick={() => buyItem(item.id)}
-                          aria-label={`${item.name}を買った`}
+              groupedItems.map((group) => (
+                <div key={group.key} className="store-group">
+                  <h3 className="store-heading">
+                    {group.label}
+                    <span>{group.items.length}点</span>
+                  </h3>
+                  <ul className={selected.items.length >= 9 ? 'row-list compact' : 'row-list'}>
+                    {group.items.map((item) => (
+                      <li key={item.id}>
+                        <SwipeDeleteRow
+                          deleteLabel={`${item.name}を削除`}
+                          onDelete={() => deleteItem(item.id)}
                         >
-                          <span className="check" aria-hidden />
-                        </button>
-                        <span className="row-main">
-                          <span className="row-title">{item.name}</span>
-                          <small>
-                            {storeName(item.storeId)}
-                            {item.addedByName ? ` ・ ${item.addedByName}が追加` : ''}
-                          </small>
-                          {item.memo ? (
+                          <div className="row">
                             <button
-                              className="memo-text"
-                              onClick={() => {
-                                setMemoItem(item);
-                                setMemoText(item.memo);
-                              }}
+                              className="check-button"
+                              onClick={() => buyItem(item.id)}
+                              aria-label={`${item.name}を買った`}
                             >
-                              {item.memo}
+                              <span className="check" aria-hidden />
                             </button>
-                          ) : (
-                            <button
-                              className="memo-add"
-                              onClick={() => {
-                                setMemoItem(item);
-                                setMemoText('');
-                              }}
-                            >
-                              ＋メモ
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                    </SwipeDeleteRow>
-                  </li>
-                ))}
-              </ul>
+                            <span className="row-main">
+                              <span className="row-title">{item.name}</span>
+                              <small>
+                                {item.addedByName ? `${item.addedByName}が追加` : '追加者不明'}
+                              </small>
+                              {item.memo ? (
+                                <button
+                                  className="memo-text"
+                                  onClick={() => {
+                                    setMemoItem(item);
+                                    setMemoText(item.memo);
+                                  }}
+                                >
+                                  {item.memo}
+                                </button>
+                              ) : (
+                                <button
+                                  className="memo-add"
+                                  onClick={() => {
+                                    setMemoItem(item);
+                                    setMemoText('');
+                                  }}
+                                >
+                                  ＋メモ
+                                </button>
+                              )}
+                            </span>
+                          </div>
+                        </SwipeDeleteRow>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))
             )}
           </section>
         )}
@@ -640,8 +739,34 @@ export default function App() {
           <section aria-label="いつも買うもの">
             <h2 className="section-title">いつも買うもの</h2>
             <p className="muted section-note">
-              タップでリストに追加。予測は実際に買った間隔だけで計算します。
+              「＋リストへ」で追加。予測は実際に買った間隔だけで計算します。
             </p>
+            {selected.frequentSuggestions.length > 0 && (
+              <div className="card suggestion-card" aria-label="よく買ってるもの">
+                <h3>よく買ってるもの</h3>
+                <p className="muted">3回以上買ったものを、いつも買うものに登録できます。</p>
+                <ul className="row-list">
+                  {selected.frequentSuggestions.map((suggestion) => (
+                    <li key={`${suggestion.normalizedName}-${suggestion.storeId ?? ''}`}>
+                      <div className="row suggestion-row">
+                        <button
+                          className="row-main-button"
+                          onClick={() => registerSuggestion(suggestion)}
+                        >
+                          <span className="row-title">{suggestion.name}</span>
+                          <small>
+                            {suggestion.storeName ?? '店未定'} ・ {suggestion.purchaseCount}回購入
+                          </small>
+                        </button>
+                        <button className="small" onClick={() => dismissSuggestion(suggestion)}>
+                          あとで
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {selected.favorites.length === 0 ? (
               <p className="empty">まだ登録がありません</p>
             ) : (
@@ -653,10 +778,7 @@ export default function App() {
                       onDelete={() => deleteFavorite(favorite.id)}
                     >
                       <div className="row">
-                        <button
-                          className="row-main-button"
-                          onClick={() => addFavoriteToList(favorite)}
-                        >
+                        <span className="row-main">
                           <span className="row-title">
                             {favorite.emoji} {favorite.name}
                           </span>
@@ -669,7 +791,22 @@ export default function App() {
                               ? ` ・ あと${Math.max(favorite.prediction.daysLeft, 0)}日くらい`
                               : ' ・ 購入履歴で予測'}
                           </small>
-                        </button>
+                        </span>
+                        {selected.items.some(
+                          (item) =>
+                            item.favoriteId === favorite.id ||
+                            (item.name.trim().toLocaleLowerCase('ja-JP') ===
+                              favorite.name.trim().toLocaleLowerCase('ja-JP') &&
+                              item.storeId === favorite.storeId),
+                        ) ? (
+                          <button className="small" disabled>
+                            リスト入り
+                          </button>
+                        ) : (
+                          <button className="small" onClick={() => addFavoriteToList(favorite)}>
+                            ＋リストへ
+                          </button>
+                        )}
                         <button
                           className="icon-button"
                           onClick={() => setEditingFavorite(favorite)}
@@ -766,6 +903,35 @@ export default function App() {
 
       {showAddItem && (
         <Sheet title="買うものを追加" onClose={() => setShowAddItem(false)}>
+          {addSheetFavorites.length > 0 && (
+            <div className="favorite-picker">
+              <h3>いつも買うものから選ぶ</h3>
+              <div className="chip-wrap">
+                {(showAllFavoriteChips ? addSheetFavorites : addSheetFavorites.slice(0, 8)).map(
+                  (favorite) => (
+                    <button
+                      key={favorite.id}
+                      type="button"
+                      className="chip"
+                      onClick={() => addFavoriteToList(favorite)}
+                    >
+                      ＋ {favorite.emoji} {favorite.name}
+                      {favorite.prediction?.soon ? ' ・そろそろ' : ''}
+                    </button>
+                  ),
+                )}
+                {!showAllFavoriteChips && addSheetFavorites.length > 8 && (
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => setShowAllFavoriteChips(true)}
+                  >
+                    ほか{addSheetFavorites.length - 8}件を表示
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -912,7 +1078,7 @@ export default function App() {
               <input
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="例：れいな"
+                placeholder="ユーザー名"
                 maxLength={40}
               />
               <button type="button" onClick={saveDisplayName}>

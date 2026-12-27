@@ -248,6 +248,51 @@ export function createApp(db: DatabaseSync) {
       lastBoughtDate: string | null;
     }>;
 
+    const frequentSuggestions = db
+      .prepare(
+        `SELECT p.normalized_name AS normalizedName,
+                COALESCE((SELECT p3.name FROM purchases p3
+                             WHERE p3.household_id = p.household_id
+                               AND p3.normalized_name = p.normalized_name
+                               AND COALESCE(p3.store_id, '') = COALESCE(p.store_id, '')
+                             ORDER BY p3.bought_at DESC LIMIT 1), p.normalized_name) AS name,
+                p.store_id AS storeId,
+                s.name AS storeName,
+                COUNT(*) AS purchaseCount,
+                MAX(p.bought_at) AS lastBoughtAt
+           FROM purchases p
+           LEFT JOIN stores s ON s.id = p.store_id AND s.household_id = p.household_id
+          WHERE p.household_id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM favorites linked
+               WHERE linked.id = p.favorite_id
+                 AND linked.household_id = p.household_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM favorites f
+               WHERE f.household_id = p.household_id
+                 AND f.normalized_name = p.normalized_name
+                 AND COALESCE(f.store_id, '') = COALESCE(p.store_id, '')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM favorite_suggestion_dismissals d
+               WHERE d.household_id = p.household_id
+                 AND d.normalized_name = p.normalized_name
+                 AND d.store_key = COALESCE(p.store_id, '')
+                 AND d.dismissed_purchase_count >= (
+                   SELECT COUNT(*) FROM purchases p2
+                    WHERE p2.household_id = p.household_id
+                      AND p2.normalized_name = p.normalized_name
+                      AND COALESCE(p2.store_id, '') = COALESCE(p.store_id, '')
+                 )
+            )
+          GROUP BY p.normalized_name, p.store_id
+         HAVING COUNT(*) >= 3
+          ORDER BY purchaseCount DESC, lastBoughtAt DESC
+          LIMIT 20`,
+      )
+      .all(householdId);
+
     const favorites = favoriteRows.map((favorite) => {
       const purchases = db
         .prepare(
@@ -291,6 +336,7 @@ export function createApp(db: DatabaseSync) {
         stores,
         items,
         favorites,
+        frequentSuggestions,
         recentBought,
         members,
       },
@@ -462,10 +508,22 @@ export function createApp(db: DatabaseSync) {
     if (!requireMember(req, res, req.params.id)) return;
     let result;
     try {
+      db.exec('BEGIN');
       result = db
         .prepare('DELETE FROM stores WHERE id = ? AND household_id = ?')
         .run(req.params.storeId, req.params.id);
+      if (Number(result.changes) > 0) {
+        db.prepare(
+          'UPDATE purchases SET store_id = NULL WHERE household_id = ? AND store_id = ?',
+        ).run(req.params.id, req.params.storeId);
+      }
+      db.exec('COMMIT');
     } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Transaction may already be closed.
+      }
       if (isConstraintError(error)) {
         res.status(409).json({
           error: '店未定に移すと重複する品物があるため削除できません',
@@ -573,11 +631,12 @@ export function createApp(db: DatabaseSync) {
     if (!requireMember(req, res, householdId)) return;
     const item = db
       .prepare(
-        'SELECT id, store_id AS storeId, favorite_id AS favoriteId, normalized_name AS normalizedName, bought_at AS boughtAt FROM items WHERE id = ? AND household_id = ?',
+        'SELECT id, name, store_id AS storeId, favorite_id AS favoriteId, normalized_name AS normalizedName, bought_at AS boughtAt FROM items WHERE id = ? AND household_id = ?',
       )
       .get(req.params.itemId, householdId) as
       | {
           id: string;
+          name: string;
           storeId: string | null;
           favoriteId: string | null;
           normalizedName: string;
@@ -602,7 +661,7 @@ export function createApp(db: DatabaseSync) {
         .run(boughtAt, req.userId!, item.id, householdId);
       if (Number(result.changes) === 1) {
         db.prepare(
-          'INSERT INTO purchases (id, household_id, favorite_id, item_id, store_id, normalized_name, bought_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO purchases (id, household_id, favorite_id, item_id, store_id, normalized_name, name, bought_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         ).run(
           randomUUID(),
           householdId,
@@ -610,6 +669,7 @@ export function createApp(db: DatabaseSync) {
           item.id,
           item.storeId,
           item.normalizedName,
+          item.name,
           boughtAt,
         );
       }
@@ -702,6 +762,47 @@ export function createApp(db: DatabaseSync) {
       }
       throw error;
     }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/households/:id/favorite-suggestions/dismiss', (req: AuthedRequest, res) => {
+    const householdId = req.params.id;
+    if (!requireMember(req, res, householdId)) return;
+    const parsed = z
+      .object({
+        normalizedName: z.string().trim().min(1).max(80),
+        storeId: idSchema.nullable().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: '入力を確認してください' });
+      return;
+    }
+    const storeId = parsed.data.storeId ?? null;
+    if (!storeBelongsToHousehold(storeId, householdId)) {
+      res.status(400).json({ error: '店が見つかりません' });
+      return;
+    }
+    const normalizedName = normalizeName(parsed.data.normalizedName);
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS purchaseCount FROM purchases
+          WHERE household_id = ? AND normalized_name = ?
+            AND COALESCE(store_id, '') = COALESCE(?, '')`,
+      )
+      .get(householdId, normalizedName, storeId) as { purchaseCount: number };
+    if (row.purchaseCount < 3) {
+      res.status(404).json({ error: '提案が見つかりません' });
+      return;
+    }
+    db.prepare(
+      `INSERT INTO favorite_suggestion_dismissals
+         (household_id, normalized_name, store_key, dismissed_purchase_count, dismissed_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (household_id, normalized_name, store_key)
+       DO UPDATE SET dismissed_purchase_count = excluded.dismissed_purchase_count,
+                     dismissed_at = excluded.dismissed_at`,
+    ).run(householdId, normalizedName, storeId ?? '', row.purchaseCount, nowIso());
     res.json({ ok: true });
   });
 

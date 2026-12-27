@@ -275,3 +275,37 @@ h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
   white-space: nowrap;
 }
 .toast button { min-height: 36px; border-radius: 999px; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+.search-field { margin: 0 0 0.8rem; }
+.store-group { margin-bottom: 0.9rem; }
+.store-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 0;
+  padding: 0.45rem 0.2rem;
+  background: #f4f7f5;
+  font-size: 0.95rem;
+}
+.store-heading span { color: #64706b; font-weight: 500; font-size: 0.85rem; }
+.row-list.compact { gap: 0.35rem; }
+.row-list.compact .row { min-height: 48px; padding: 0.4rem 0.65rem; }
+.row-list.compact .row-title { font-size: 0.98rem; }
+.row-list.compact .memo-add,
+.row-list.compact .memo-text { min-height: 24px; padding: 0; }
+.favorite-picker { margin-bottom: 1rem; }
+.favorite-picker h3,
+.suggestion-card h3 { margin: 0 0 0.6rem; font-size: 1rem; }
+.suggestion-card { margin: 0 0 1rem; }
+.suggestion-row { border: 1px solid #dde5e1; border-radius: 16px; }

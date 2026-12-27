@@ -58,6 +58,14 @@ export interface AppState {
       boughtByName: string | null;
       storeName: string | null;
     }>;
+    frequentSuggestions: Array<{
+      name: string;
+      normalizedName: string;
+      storeId: string | null;
+      storeName: string | null;
+      purchaseCount: number;
+      lastBoughtAt: string;
+    }>;
     members: Array<{ id: string; displayName: string; role: string }>;
   } | null;
 }
