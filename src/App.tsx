@@ -230,7 +230,7 @@ export default function App() {
   const [showAddItem, setShowAddItem] = useState(false);
   const [itemName, setItemName] = useState('');
   const [itemMemo, setItemMemo] = useState('');
-  const [itemStoreId, setItemStoreId] = useState('');
+  const [itemStoreId, setItemStoreId] = useState(() => localStorage.getItem('sorosoro:last-store') ?? '');
   const [itemAssigneeId, setItemAssigneeId] = useState('');
   const [alsoFavorite, setAlsoFavorite] = useState(false);
   const [assignItem, setAssignItem] = useState<Item | null>(null);
@@ -1756,7 +1756,7 @@ export default function App() {
               placeholder="例：ティッシュ" autoFocus={addSheetFavorites.length === 0} maxLength={80} />
           </label>
           <label>買う店
-            <select value={itemStoreId} onChange={(e) => setItemStoreId(e.target.value)}>
+            <select value={itemStoreId} onChange={(e) => { setItemStoreId(e.target.value); localStorage.setItem('sorosoro:last-store', e.target.value); }}>
               <option value="">店未定</option>
               {selected.stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
             </select>
