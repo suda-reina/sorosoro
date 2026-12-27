@@ -247,11 +247,26 @@ export default function App() {
 
   useEffect(() => { load().catch((e: Error) => setError(e.message)); }, [load]);
 
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   const run = useCallback(async (action: () => Promise<void>) => {
     setError('');
     try { await action(); }
-    catch (e) { setError(e instanceof Error ? e.message : '失敗しました'); }
-  }, []);
+    catch (e) {
+      if (e instanceof Error && e.message.includes('家庭が見つかりません')) {
+        try {
+          await load(null);
+          setError('リストを読み直したよ。もう一度押してね');
+          return;
+        } catch { /* fall through */ }
+      }
+      setError(e instanceof Error ? e.message : '失敗しました');
+    }
+  }, [load]);
 
   const isListed = useCallback((favorite: Favorite) =>
     Boolean(selected?.items.some((item) =>
