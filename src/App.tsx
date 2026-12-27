@@ -1427,7 +1427,7 @@ export default function App() {
           <span className="household-name">{selected.name}</span>
           <Settings size={14} aria-hidden />
         </button>
-        <span className="app-title">{tab === 'list' ? (selected.items.length === 0 ? '買うものは今ないよ' : `買うもの ${selected.items.length}点`) : tab === 'favorites' ? 'いつも買うもの' : '履歴'}</span>
+        <span className="app-title">{tab === 'list' ? (selected.items.length === 0 ? '今買うものはないよ' : `買うもの ${selected.items.length}点`) : tab === 'favorites' ? 'いつも買うもの' : '履歴'}</span>
       </header>
       {error && <p className="alert">{error}</p>}
 
@@ -1518,7 +1518,7 @@ export default function App() {
             {showHint && visibleItems.length > 0 && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
             {visibleItems.length === 0 ? (
               <div className="empty-card">
-                <p>{searchQuery ? '見つかりませんでした' : '買うものは今ないよ。下のボタンから追加してね'}</p>
+                <p>{searchQuery ? '見つかりませんでした' : '今買うものはないよ。下のボタンから追加してね'}</p>
               </div>
             ) : groupedItems.map((group) => (
               <div key={group.key} className="store-group">
