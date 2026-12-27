@@ -9,7 +9,7 @@ import {
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
 
 const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ', 'ホームセンター', 'ネット'];
-const FAVORITE_CANDIDATES = [
+const FAVORITE_CANDIDATES: { name: string; cycleDays: number; storeId?: string }[] = [
   { name: 'ティッシュ', cycleDays: 14 },
   { name: 'トイレットペーパー', cycleDays: 21 },
   { name: 'ゴミ袋', cycleDays: 30 },
@@ -389,10 +389,13 @@ export default function App() {
     if (!selected) return FAVORITE_CANDIDATES;
     const registered = new Set(selected.favorites.map((f) => normalize(f.name)));
     const fromList = [...selected.items, ...selected.recentBought]
-      .map((item) => item.name)
-      .filter((name) => !registered.has(normalize(name)));
-    const merged = new Map<string, { name: string; cycleDays: number }>();
-    for (const name of fromList) merged.set(normalize(name), { name, cycleDays: 14 });
+      .filter((item) => !registered.has(normalize(item.name)));
+    const merged = new Map<string, { name: string; cycleDays: number; storeId?: string }>();
+    for (const item of fromList) {
+      if (!merged.has(normalize(item.name))) {
+        merged.set(normalize(item.name), { name: item.name, cycleDays: 14, storeId: item.storeId ?? '' });
+      }
+    }
     for (const candidate of FAVORITE_CANDIDATES) {
       if (!registered.has(normalize(candidate.name)) && !merged.has(normalize(candidate.name))) {
         merged.set(normalize(candidate.name), candidate);
@@ -1941,6 +1944,7 @@ export default function App() {
                     onClick={() => setFavoriteDraft({
                       ...favoriteDraft, name: candidate.name,
                       cycleDays: candidate.cycleDays, unknown: false,
+                      storeId: candidate.storeId ?? favoriteDraft.storeId,
                     })}>{candidate.name}</button>
                 ))}
               </div>
