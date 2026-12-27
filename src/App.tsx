@@ -196,6 +196,7 @@ export default function App() {
   const [showAllChips, setShowAllChips] = useState(false);
   const [showAllSoon, setShowAllSoon] = useState(false);
   const undoTimer = useRef<number | null>(null);
+  const autoCreating = useRef(false);
   const [hintCount] = useState(() => {
     const count = Number(localStorage.getItem('sorosoro:hintCount') ?? '0');
     localStorage.setItem('sorosoro:hintCount', String(count + 1));
@@ -211,7 +212,23 @@ export default function App() {
   const load = useCallback(async (householdId?: string | null) => {
     const id = householdId ?? savedHouseholdId();
     const query = id ? `?householdId=${encodeURIComponent(id)}` : '';
-    const data = await api<AppState>(`/api/state${query}`);
+    let data = await api<AppState>(`/api/state${query}`);
+    if (!data.selected && data.households.length === 0
+      && !localStorage.getItem('sorosoro:started') && !autoCreating.current) {
+      autoCreating.current = true;
+      try {
+        const result = await api<{ id: string; inviteCode: string }>('/api/households', {
+          method: 'POST', body: JSON.stringify({ name: 'うちのリスト' }),
+        });
+        localStorage.setItem('sorosoro:started', '1');
+        saveHouseholdId(result.id);
+        setInviteCode(result.inviteCode);
+        data = await api<AppState>(`/api/state?householdId=${encodeURIComponent(result.id)}`);
+      } finally {
+        autoCreating.current = false;
+      }
+    }
+    if (data.selected) localStorage.setItem('sorosoro:started', '1');
     setState(data);
     setDisplayName(!data.selected && data.me.displayName === 'メンバー' ? '' : data.me.displayName);
     if (data.selected) {
