@@ -1515,7 +1515,7 @@ export default function App() {
                 </span>
               )}
             </div>
-            {showHint && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
+            {showHint && visibleItems.length > 0 && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
             {visibleItems.length === 0 ? (
               <div className="empty-card">
                 <p>{searchQuery ? '見つかりませんでした' : '買うものは今ないよ。下のボタンから追加してね'}</p>
