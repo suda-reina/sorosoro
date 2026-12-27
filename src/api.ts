@@ -21,6 +21,8 @@ export interface Item {
   memo: string;
   createdAt: string;
   addedByName: string | null;
+  assigneeId: string | null;
+  assigneeName: string | null;
 }
 
 export interface Favorite {

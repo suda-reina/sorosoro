@@ -190,6 +190,10 @@ export default function App() {
   const [itemName, setItemName] = useState('');
   const [itemMemo, setItemMemo] = useState('');
   const [itemStoreId, setItemStoreId] = useState<string>('');
+  const [itemAssigneeId, setItemAssigneeId] = useState<string>('');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
+  const [assignItem, setAssignItem] = useState<Item | null>(null);
+  const [assignStore, setAssignStore] = useState<{ id: string | null; label: string } | null>(null);
   const [alsoFavorite, setAlsoFavorite] = useState(false);
   const [memoItem, setMemoItem] = useState<Item | null>(null);
   const [memoText, setMemoText] = useState('');
@@ -209,6 +213,12 @@ export default function App() {
     setDisplayName(data.me.displayName);
     if (data.selected) {
       saveHouseholdId(data.selected.id);
+      setAssigneeFilter((current) =>
+        current === 'all' || current === 'undecided' ||
+        data.selected!.members.some((member) => member.id === current)
+          ? current
+          : 'all',
+      );
       setItemStoreId((current) =>
         data.selected!.stores.some((store) => store.id === current)
           ? current
@@ -232,10 +242,13 @@ export default function App() {
 
   const visibleItems = useMemo(() => {
     if (!selected) return [];
-    return selectedStoreId === 'all'
+    const byStore = selectedStoreId === 'all'
       ? selected.items
       : selected.items.filter((item) => item.storeId === selectedStoreId);
-  }, [selected, selectedStoreId]);
+    if (assigneeFilter === 'all') return byStore;
+    if (assigneeFilter === 'undecided') return byStore.filter((item) => !item.assigneeId);
+    return byStore.filter((item) => item.assigneeId === assigneeFilter);
+  }, [selected, selectedStoreId, assigneeFilter]);
 
   const searchedItems = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase('ja-JP');
@@ -253,11 +266,13 @@ export default function App() {
       ...selected.stores.map((store) => ({
         key: store.id,
         label: `${store.emoji} ${store.name}`,
+        storeId: store.id as string | null,
         items: searchedItems.filter((item) => item.storeId === store.id),
       })),
       {
         key: 'undecided',
         label: '店未定',
+        storeId: null as string | null,
         items: searchedItems.filter((item) => item.storeId === null),
       },
     ];
@@ -358,6 +373,7 @@ export default function App() {
             storeId: itemStoreId || null,
             memo: itemMemo.trim(),
             alsoFavorite,
+            assigneeId: itemAssigneeId || null,
           }),
         },
       );
@@ -365,6 +381,7 @@ export default function App() {
       setItemName('');
       setItemMemo('');
       setAlsoFavorite(false);
+      setItemAssigneeId('');
       setShowAddItem(false);
       await load(selected.id);
     });
@@ -432,9 +449,35 @@ export default function App() {
     await run(async () => {
       await api(`/api/households/${selected.id}/items/${memoItem.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ memo: memoText.trim() }),
+        body: JSON.stringify({ memo: memoText.trim(), assigneeId: memoItem.assigneeId }),
       });
       setMemoItem(null);
+      await load(selected.id);
+    });
+  }
+
+  async function assignItemTo(assigneeId: string | null) {
+    if (!selected || !assignItem) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/items/${assignItem.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ assigneeId }),
+      });
+      setAssignItem(null);
+      setNotice('担当を割り振りました');
+      await load(selected.id);
+    });
+  }
+
+  async function assignStoreTo(assigneeId: string | null) {
+    if (!selected || !assignStore) return;
+    await run(async () => {
+      await api(`/api/households/${selected.id}/items/assign-bulk`, {
+        method: 'PATCH',
+        body: JSON.stringify({ storeId: assignStore.id, assigneeId }),
+      });
+      setAssignStore(null);
+      setNotice('担当を割り振りました');
       await load(selected.id);
     });
   }
@@ -621,6 +664,21 @@ export default function App() {
               ))}
             </div>
 
+            <div className="store-chips" role="tablist" aria-label="担当の切り替え">
+              <button role="tab" aria-selected={assigneeFilter === 'all'} className={assigneeFilter === 'all' ? 'chip active' : 'chip'} onClick={() => setAssigneeFilter('all')}>
+                担当：全員 {selected.items.length}
+              </button>
+              {selected.members.map((member) => (
+                <button key={member.id} role="tab" aria-selected={assigneeFilter === member.id} className={assigneeFilter === member.id ? 'chip active' : 'chip'} onClick={() => setAssigneeFilter(member.id)}>
+                  {member.id === state.me.id ? '自分の担当' : `${member.displayName}担当`}{' '}
+                  {selected.items.filter((item) => item.assigneeId === member.id).length}
+                </button>
+              ))}
+              <button role="tab" aria-selected={assigneeFilter === 'undecided'} className={assigneeFilter === 'undecided' ? 'chip active' : 'chip'} onClick={() => setAssigneeFilter('undecided')}>
+                未定 {selected.items.filter((item) => !item.assigneeId).length}
+              </button>
+            </div>
+
             {selected.stores.length === 0 && (
               <div className="card">
                 <h2>まず買う店を追加</h2>
@@ -680,7 +738,12 @@ export default function App() {
                 <div key={group.key} className="store-group">
                   <h3 className="store-heading">
                     {group.label}
-                    <span>{group.items.length}点</span>
+                    <span className="store-heading-actions">
+                      {group.items.length}点
+                      <button type="button" className="assign-store-button" onClick={() => setAssignStore({ id: group.storeId, label: group.label })}>
+                        担当を割り振る
+                      </button>
+                    </span>
                   </h3>
                   <ul className={selected.items.length >= 9 ? 'row-list compact' : 'row-list'}>
                     {group.items.map((item) => (
@@ -723,6 +786,9 @@ export default function App() {
                                   ＋メモ
                                 </button>
                               )}
+                              <button type="button" className={item.assigneeId ? 'assignee-chip assigned' : 'assignee-chip'} onClick={() => setAssignItem(item)}>
+                                {item.assigneeName ? `${item.assigneeName}担当` : '担当未定'}
+                              </button>
                             </span>
                           </div>
                         </SwipeDeleteRow>
@@ -963,6 +1029,17 @@ export default function App() {
               </select>
             </label>
             <label>
+              担当
+              <select value={itemAssigneeId} onChange={(e) => setItemAssigneeId(e.target.value)}>
+                <option value="">未定</option>
+                {selected.members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
               メモ（任意）
               <input
                 value={itemMemo}
@@ -987,7 +1064,7 @@ export default function App() {
       )}
 
       {memoItem && (
-        <Sheet title={`${memoItem.name}のメモ`} onClose={() => setMemoItem(null)}>
+        <Sheet title={`${memoItem.name}を編集`} onClose={() => setMemoItem(null)}>
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -1004,10 +1081,52 @@ export default function App() {
                 maxLength={200}
               />
             </label>
+            <label>
+              担当
+              <select
+                value={memoItem.assigneeId ?? ''}
+                onChange={(e) => setMemoItem({ ...memoItem, assigneeId: e.target.value || null })}
+              >
+                <option value="">未定</option>
+                {selected.members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button className="primary wide" type="submit">
               保存
             </button>
           </form>
+        </Sheet>
+      )}
+
+      {assignItem && (
+        <Sheet title={`${assignItem.name}の担当`} onClose={() => setAssignItem(null)}>
+          <div className="stack">
+            {selected.members.map((member) => (
+              <button key={member.id} type="button" className={assignItem.assigneeId === member.id ? 'selected-row' : ''} onClick={() => assignItemTo(member.id)}>
+                {assignItem.assigneeId === member.id ? '✓ ' : ''}{member.displayName}担当{member.id === state.me.id ? '（自分）' : ''}
+              </button>
+            ))}
+            <button type="button" className={!assignItem.assigneeId ? 'selected-row' : ''} onClick={() => assignItemTo(null)}>
+              {!assignItem.assigneeId ? '✓ ' : ''}未定
+            </button>
+          </div>
+        </Sheet>
+      )}
+
+      {assignStore && (
+        <Sheet title={`${assignStore.label}の担当をまとめて割り振る`} onClose={() => setAssignStore(null)}>
+          <div className="stack">
+            {selected.members.map((member) => (
+              <button key={member.id} type="button" onClick={() => assignStoreTo(member.id)}>
+                {member.displayName}担当{member.id === state.me.id ? '（自分）' : ''}
+              </button>
+            ))}
+            <button type="button" onClick={() => assignStoreTo(null)}>未定に戻す</button>
+          </div>
         </Sheet>
       )}
 

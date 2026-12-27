@@ -65,6 +65,7 @@ export function openDatabase(path: string): DatabaseSync {
       normalized_name TEXT NOT NULL,
       memo TEXT NOT NULL DEFAULT '',
       added_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      assigned_to TEXT REFERENCES users(id) ON DELETE SET NULL,
       bought_by TEXT REFERENCES users(id) ON DELETE SET NULL,
       bought_at TEXT,
       created_at TEXT NOT NULL
@@ -112,6 +113,12 @@ export function openDatabase(path: string): DatabaseSync {
   }
   if (!columnNames.has('name')) {
     db.exec("ALTER TABLE purchases ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+  }
+  const itemColumns = db
+    .prepare("SELECT name FROM pragma_table_info('items')")
+    .all() as Array<{ name: string }>;
+  if (!itemColumns.some((column) => column.name === 'assigned_to')) {
+    db.exec('ALTER TABLE items ADD COLUMN assigned_to TEXT REFERENCES users(id) ON DELETE SET NULL');
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS favorite_suggestion_dismissals (

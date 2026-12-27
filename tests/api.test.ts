@@ -3,6 +3,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app';
 import { openDatabase } from '../server/db';
 
+async function createUserWithId(app: ReturnType<typeof createApp>, displayName: string) {
+  const response = await request(app)
+    .post('/api/session')
+    .send({ displayName })
+    .expect(201);
+  return { token: response.body.token as string, userId: response.body.userId as string };
+}
+
 async function createUser(app: ReturnType<typeof createApp>, displayName: string) {
   const response = await request(app)
     .post('/api/session')
@@ -408,5 +416,124 @@ describe('api', () => {
       .set('Authorization', `Bearer ${alice}`)
       .expect(200);
     expect(state.body.selected.frequentSuggestions).toHaveLength(0);
+  });
+
+  it('assigns items to household members and clears on leave/remove', async () => {
+    const alice = await createUserWithId(app, 'Alice');
+    const bob = await createUserWithId(app, 'Bob');
+    const carol = await createUserWithId(app, 'Carol');
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    await request(app)
+      .post('/api/households/join')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ inviteCode: created.body.inviteCode })
+      .expect(200);
+    const store = await request(app)
+      .post(`/api/households/${householdId}/stores`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: 'スーパー' })
+      .expect(201);
+    const otherStore = await request(app)
+      .post(`/api/households/${householdId}/stores`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: '100均' })
+      .expect(201);
+
+    // Non-members cannot be assigned, on create or on update.
+    await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: '牛乳', storeId: store.body.id, assigneeId: carol.userId })
+      .expect(400);
+    const milk = await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: '牛乳', storeId: store.body.id, assigneeId: bob.userId })
+      .expect(201);
+    await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: '卵', storeId: store.body.id })
+      .expect(201);
+    const bag = await request(app)
+      .post(`/api/households/${householdId}/items`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: 'ゴミ袋', storeId: otherStore.body.id })
+      .expect(201);
+    await request(app)
+      .patch(`/api/households/${householdId}/items/${bag.body.id}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ assigneeId: carol.userId })
+      .expect(400);
+
+    let state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    const milkState = state.body.selected.items.find((i: any) => i.id === milk.body.id);
+    expect(milkState.assigneeId).toBe(bob.userId);
+    expect(milkState.assigneeName).toBe('Bob');
+
+    // Bulk-assign one store only.
+    const bulk = await request(app)
+      .patch(`/api/households/${householdId}/items/assign-bulk`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ storeId: store.body.id, assigneeId: alice.userId })
+      .expect(200);
+    expect(bulk.body.updated).toBe(2);
+    await request(app)
+      .patch(`/api/households/${householdId}/items/assign-bulk`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ storeId: store.body.id, assigneeId: carol.userId })
+      .expect(400);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(state.body.selected.items.filter((i: any) => i.assigneeId === alice.userId)).toHaveLength(2);
+    expect(state.body.selected.items.find((i: any) => i.id === bag.body.id).assigneeId).toBeNull();
+
+    // Assign Bob, then Bob leaves: assignment returns to undecided.
+    await request(app)
+      .patch(`/api/households/${householdId}/items/assign-bulk`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ storeId: store.body.id, assigneeId: bob.userId })
+      .expect(200);
+    await request(app)
+      .post(`/api/households/${householdId}/leave`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({})
+      .expect(200);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(state.body.selected.items.every((i: any) => i.assigneeId === null)).toBe(true);
+
+    // Rejoin, assign, then owner removes Bob: also cleared.
+    await request(app)
+      .post('/api/households/join')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ inviteCode: created.body.inviteCode })
+      .expect(200);
+    await request(app)
+      .patch(`/api/households/${householdId}/items/${milk.body.id}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ assigneeId: bob.userId })
+      .expect(200);
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${bob.userId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    state = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(state.body.selected.items.every((i: any) => i.assigneeId === null)).toBe(true);
   });
 });

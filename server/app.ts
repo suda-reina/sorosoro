@@ -121,6 +121,11 @@ export function createApp(db: DatabaseSync) {
     return member;
   }
 
+  function assigneeBelongsToHousehold(assigneeId: string | null, householdId: string) {
+    if (assigneeId === null) return true;
+    return membership(householdId, assigneeId) !== null;
+  }
+
   function storeBelongsToHousehold(storeId: string | null, householdId: string) {
     if (storeId === null) return true;
     const row = db
@@ -206,9 +211,11 @@ export function createApp(db: DatabaseSync) {
     const items = db
       .prepare(
         `SELECT i.id, i.store_id AS storeId, i.favorite_id AS favoriteId, i.name, i.memo,
-                i.created_at AS createdAt, u.display_name AS addedByName
+                i.created_at AS createdAt, u.display_name AS addedByName,
+                i.assigned_to AS assigneeId, a.display_name AS assigneeName
            FROM items i
            LEFT JOIN users u ON u.id = i.added_by
+           LEFT JOIN users a ON a.id = i.assigned_to
           WHERE i.household_id = ? AND i.bought_at IS NULL
           ORDER BY i.created_at`,
       )
@@ -449,9 +456,19 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: '作った人は抜けられません。削除してください' });
       return;
     }
-    db.prepare(
-      'DELETE FROM household_members WHERE household_id = ? AND user_id = ?',
-    ).run(req.params.id, req.userId!);
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?',
+      ).run(req.params.id, req.userId!);
+      db.prepare(
+        'DELETE FROM household_members WHERE household_id = ? AND user_id = ?',
+      ).run(req.params.id, req.userId!);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     res.json({ ok: true });
   });
 
@@ -477,12 +494,23 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: '自分は外せません' });
       return;
     }
-    const result = db
-      .prepare('DELETE FROM household_members WHERE household_id = ? AND user_id = ?')
-      .run(req.params.id, req.params.userId);
-    if (Number(result.changes) === 0) {
-      res.status(404).json({ error: 'メンバーが見つかりません' });
-      return;
+    db.exec('BEGIN');
+    try {
+      const result = db
+        .prepare('DELETE FROM household_members WHERE household_id = ? AND user_id = ?')
+        .run(req.params.id, req.params.userId);
+      if (Number(result.changes) === 0) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'メンバーが見つかりません' });
+        return;
+      }
+      db.prepare(
+        'UPDATE items SET assigned_to = NULL WHERE household_id = ? AND assigned_to = ?',
+      ).run(req.params.id, req.params.userId);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* already closed */ }
+      throw error;
     }
     res.json({ ok: true });
   });
@@ -546,6 +574,7 @@ export function createApp(db: DatabaseSync) {
     memo: z.string().trim().max(200).optional(),
     alsoFavorite: z.boolean().optional(),
     favoriteId: idSchema.nullable().optional(),
+    assigneeId: idSchema.nullable().optional(),
   });
 
   app.post('/api/households/:id/items', (req: AuthedRequest, res) => {
@@ -559,6 +588,11 @@ export function createApp(db: DatabaseSync) {
     const storeId = parsed.data.storeId ?? null;
     if (!storeBelongsToHousehold(storeId, householdId)) {
       res.status(400).json({ error: '店が見つかりません' });
+      return;
+    }
+    const assigneeId = parsed.data.assigneeId ?? null;
+    if (!assigneeBelongsToHousehold(assigneeId, householdId)) {
+      res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
       return;
     }
     let favoriteId = parsed.data.favoriteId ?? null;
@@ -601,8 +635,8 @@ export function createApp(db: DatabaseSync) {
       }
       db.prepare(
         `INSERT INTO items
-           (id, household_id, store_id, favorite_id, name, normalized_name, memo, added_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, household_id, store_id, favorite_id, name, normalized_name, memo, added_by, assigned_to, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         householdId,
@@ -612,18 +646,55 @@ export function createApp(db: DatabaseSync) {
         normalizeName(parsed.data.name),
         parsed.data.memo ?? '',
         req.userId!,
+        assigneeId,
         nowIso(),
       );
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       if (isConstraintError(error)) {
+        // The item is already on the list. If the caller chose an
+        // assignee, apply it to the existing row instead of dropping it.
+        if (assigneeId !== null) {
+          db.prepare(
+            `UPDATE items SET assigned_to = ?
+              WHERE household_id = ? AND bought_at IS NULL
+                AND normalized_name = ? AND COALESCE(store_id, '') = COALESCE(?, '')`,
+          ).run(assigneeId, householdId, normalizeName(parsed.data.name), storeId);
+        }
         res.json({ id: null, already: true });
         return;
       }
       throw error;
     }
     res.status(201).json({ id, already: false });
+  });
+
+  app.patch('/api/households/:id/items/assign-bulk', (req: AuthedRequest, res) => {
+    const householdId = req.params.id;
+    if (!requireMember(req, res, householdId)) return;
+    const parsed = z.object({
+      storeId: idSchema.nullable(),
+      assigneeId: idSchema.nullable(),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: '入力を確認してください' });
+      return;
+    }
+    if (!storeBelongsToHousehold(parsed.data.storeId, householdId)) {
+      res.status(400).json({ error: '店が見つかりません' });
+      return;
+    }
+    if (!assigneeBelongsToHousehold(parsed.data.assigneeId, householdId)) {
+      res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
+      return;
+    }
+    const result = db.prepare(
+      `UPDATE items SET assigned_to = ?
+        WHERE household_id = ? AND bought_at IS NULL
+          AND COALESCE(store_id, '') = COALESCE(?, '')`,
+    ).run(parsed.data.assigneeId, householdId, parsed.data.storeId);
+    res.json({ ok: true, updated: Number(result.changes) });
   });
 
   app.post('/api/households/:id/items/:itemId/buy', (req: AuthedRequest, res) => {
@@ -719,15 +790,38 @@ export function createApp(db: DatabaseSync) {
   app.patch('/api/households/:id/items/:itemId', (req: AuthedRequest, res) => {
     if (!requireMember(req, res, req.params.id)) return;
     const parsed = z
-      .object({ memo: z.string().trim().max(200) })
+      .object({
+        memo: z.string().trim().max(200).optional(),
+        assigneeId: idSchema.nullable().optional(),
+      })
+      .refine((data) => data.memo !== undefined || data.assigneeId !== undefined)
       .safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'メモを確認してください' });
+      res.status(400).json({ error: '入力を確認してください' });
+      return;
+    }
+    if (
+      parsed.data.assigneeId !== undefined &&
+      !assigneeBelongsToHousehold(parsed.data.assigneeId, req.params.id)
+    ) {
+      res.status(400).json({ error: '担当にできるのは同じ家庭のメンバーだけです' });
+      return;
+    }
+    const current = db.prepare(
+      'SELECT memo, assigned_to AS assigneeId FROM items WHERE id = ? AND household_id = ?',
+    ).get(req.params.itemId, req.params.id) as { memo: string; assigneeId: string | null } | undefined;
+    if (!current) {
+      res.status(404).json({ error: '品物が見つかりません' });
       return;
     }
     const result = db
-      .prepare('UPDATE items SET memo = ? WHERE id = ? AND household_id = ?')
-      .run(parsed.data.memo, req.params.itemId, req.params.id);
+      .prepare('UPDATE items SET memo = ?, assigned_to = ? WHERE id = ? AND household_id = ?')
+      .run(
+        parsed.data.memo ?? current.memo,
+        parsed.data.assigneeId === undefined ? current.assigneeId : parsed.data.assigneeId,
+        req.params.itemId,
+        req.params.id,
+      );
     if (Number(result.changes) === 0) {
       res.status(404).json({ error: '品物が見つかりません' });
       return;
