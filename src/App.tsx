@@ -1552,7 +1552,7 @@ export default function App() {
                             {item.memo ? <Pencil size={17} aria-hidden /> : <MessageSquarePlus size={18} aria-hidden />}
                           </button>
                           {multiMember && (
-                            <button type="button" className="assignee-button"
+                            <button type="button" className={item.assigneeId && item.assigneeId !== state.me.id ? 'assignee-button other' : 'assignee-button'}
                               aria-label={`${item.name}の担当を割り振る`}
                               onClick={() => setAssignItem(item)}>
                               {item.assigneeName ?? <UserRound size={18} aria-hidden />}
