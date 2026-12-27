@@ -27,6 +27,7 @@ const FAVORITE_CANDIDATES = [
 type Tab = 'list' | 'favorites' | 'history';
 type HistoryItem = NonNullable<AppState['selected']>['recentBought'][number];
 type Store = NonNullable<AppState['selected']>['stores'][number];
+type Selected = NonNullable<AppState['selected']>;
 
 const normalize = (name: string) => name.trim().toLocaleLowerCase('ja-JP');
 function daysText(daysLeft: number): string {
@@ -57,6 +58,46 @@ function dayLabel(iso: string): string {
 function formatTime(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+}
+
+
+function newTempId(): string {
+  return `tmp-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+}
+function soonWindowDays(cycleDays: number): number {
+  if (cycleDays <= 7) return 1;
+  if (cycleDays <= 16) return 2;
+  if (cycleDays <= 29) return Math.max(3, Math.round(cycleDays * 0.15));
+  return 5;
+}
+/** Local approximation of the server guide prediction for optimistic display. */
+function guidePrediction(
+  cycleDays: number | null, lastBoughtDate: string | null,
+  snoozeUntil: string | null, skippedDueAt: string | null,
+): Favorite['prediction'] {
+  if (!cycleDays || cycleDays < 1 || !lastBoughtDate) return null;
+  const lastMs = Date.parse(`${lastBoughtDate}T00:00:00.000Z`);
+  if (!Number.isFinite(lastMs)) return null;
+  let dueMs = lastMs + cycleDays * 86400000;
+  const skippedMs = skippedDueAt ? Date.parse(skippedDueAt) : NaN;
+  const skipped = Number.isFinite(skippedMs) && skippedMs > dueMs;
+  if (skipped) dueMs = skippedMs;
+  const todayJst = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const todayMs = Date.parse(`${todayJst}T00:00:00.000Z`);
+  const daysLeft = Math.round((dueMs - todayMs) / 86400000);
+  const snoozeMs = snoozeUntil ? Date.parse(snoozeUntil) : NaN;
+  const snoozed = Number.isFinite(snoozeMs) && snoozeMs > Date.now();
+  return {
+    source: 'guide', cycleDays,
+    lastBoughtAt: new Date(lastMs).toISOString(),
+    dueAt: new Date(dueMs).toISOString(),
+    daysLeft,
+    soon: !snoozed && daysLeft <= soonWindowDays(cycleDays),
+    snoozeUntil: snoozed ? new Date(snoozeMs).toISOString() : null,
+    skippedDueAt: skipped ? new Date(skippedMs).toISOString() : null,
+  };
 }
 
 /** Left swipe reveals 削除, right swipe reveals 編集. */
@@ -216,6 +257,13 @@ export default function App() {
   const [showAllChips, setShowAllChips] = useState(false);
   const [historyVisible, setHistoryVisible] = useState(20);
   const undoTimer = useRef<number | null>(null);
+  const pendingOps = useRef(0);
+  const syncTimer = useRef<number | null>(null);
+  const stateVersion = useRef(0);
+  const entityChains = useRef(new Map<string, Promise<void>>());
+  const pendingCreates = useRef(new Map<string, Promise<string | null>>());
+  const pendingBuys = useRef(new Map<string, Promise<boolean>>());
+  const stateRef = useRef<AppState | null>(null);
   const autoCreating = useRef(false);
   const [hintCount] = useState(() => {
     const count = Number(localStorage.getItem('sorosoro:hintCount') ?? '0');
@@ -226,6 +274,7 @@ export default function App() {
     () => localStorage.getItem('sorosoro:soonExplained') === '1',
   );
 
+  stateRef.current = state;
   const selected = state?.selected ?? null;
   const multiMember = (selected?.members.length ?? 0) > 1;
 
@@ -352,12 +401,169 @@ export default function App() {
     return [...merged.values()];
   }, [selected]);
 
+  const memberName = (memberId: string | null) =>
+    selected?.members.find((member) => member.id === memberId)?.displayName ?? null;
+
+  const updateSelected = useCallback((householdId: string, mutator: (current: Selected) => Selected) => {
+    stateVersion.current += 1;
+    setState((prev) => {
+      if (!prev?.selected || prev.selected.id !== householdId) return prev;
+      return { ...prev, selected: mutator(prev.selected) };
+    });
+  }, []);
+
+  const scheduleSync = useCallback((householdId: string) => {
+    if (syncTimer.current) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(() => {
+      syncTimer.current = null;
+      void (async () => {
+        if (pendingOps.current > 0) { scheduleSync(householdId); return; }
+        const version = stateVersion.current;
+        try {
+          const data = await api<AppState>(`/api/state?householdId=${encodeURIComponent(householdId)}`);
+          // A newer optimistic change happened while fetching: do not
+          // overwrite it with this snapshot, sync again once it settles.
+          if (pendingOps.current > 0 || stateVersion.current !== version) {
+            scheduleSync(householdId);
+            return;
+          }
+          if (stateRef.current?.selected?.id !== householdId) return;
+          if (data.selected?.id === householdId) {
+            setState(data);
+            saveHouseholdId(householdId);
+            const storedInvite = localStorage.getItem(`sorosoro:invite:${householdId}`);
+            if (storedInvite) setInviteCode(storedInvite);
+          }
+        } catch { /* background sync only; optimistic state stays */ }
+      })();
+    }, 700);
+  }, []);
+
+  function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = entityChains.current.get(key) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(task);
+    entityChains.current.set(key, result.then(() => undefined, () => undefined));
+    return result;
+  }
+
+  async function resolveId(id: string | null): Promise<string | null> {
+    if (!id) return null;
+    const pending = pendingCreates.current.get(id);
+    if (!pending) return id;
+    const realId = await pending;
+    if (!realId) throw new Error('先の操作が失敗したため、もう一度試してね');
+    return realId;
+  }
+
+  function registerCreate(tempId: string): (realId: string | null) => void {
+    let resolve!: (realId: string | null) => void;
+    const promise = new Promise<string | null>((res) => { resolve = res; });
+    pendingCreates.current.set(tempId, promise);
+    return resolve;
+  }
+
+  /**
+   * Apply the change to the screen immediately, run the API in the
+   * background, and roll the screen back if the API fails. A quiet
+   * background re-fetch after operations settle reconciles derived
+   * data (predictions, history, suggestions) without blocking the UI.
+   */
+  async function optimistic<T>(
+    householdId: string,
+    apply: () => void,
+    request: () => Promise<T>,
+    rollback: () => void,
+    options: { notice?: string; queueKey?: string; onSuccess?: (result: T) => void } = {},
+  ): Promise<T | undefined> {
+    setError('');
+    if (options.notice) setNotice(options.notice);
+    pendingOps.current += 1;
+    if (syncTimer.current) { window.clearTimeout(syncTimer.current); syncTimer.current = null; }
+    apply();
+    try {
+      const result = options.queueKey
+        ? await enqueue(options.queueKey, request)
+        : await request();
+      try { options.onSuccess?.(result); } catch { /* sync will reconcile */ }
+      return result;
+    } catch (e) {
+      rollback();
+      if (options.notice) setNotice('');
+      if (e instanceof Error && e.message.includes('家庭が見つかりません')) {
+        try {
+          await load(null);
+          setError('リストを読み直したよ。もう一度押してね');
+          return undefined;
+        } catch { /* fall through */ }
+      }
+      const message = e instanceof Error ? e.message : '失敗しました';
+      setError(`${message}。元に戻しました`);
+      return undefined;
+    } finally {
+      pendingOps.current -= 1;
+      if (pendingOps.current === 0) scheduleSync(householdId);
+    }
+  }
+
   async function saveDisplayName() {
-    if (!displayName.trim()) return;
-    await run(async () => {
-      await api('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName: displayName.trim() }) });
-      setNotice('ユーザー名を保存しました');
-      await load(selected?.id);
+    if (!selected || !state || !displayName.trim()) return;
+    const householdId = selected.id;
+    const previousName = state.me.displayName;
+    const nextName = displayName.trim();
+    await optimistic(householdId, () => {
+      stateVersion.current += 1;
+      setState((prev) => prev ? {
+        ...prev,
+        me: { ...prev.me, displayName: nextName },
+        selected: prev.selected ? {
+          ...prev.selected,
+          members: prev.selected.members.map((member) =>
+            member.id === prev.me.id ? { ...member, displayName: nextName } : member),
+        } : prev.selected,
+      } : prev);
+    }, async () => {
+      await api('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName: nextName }) });
+    }, () => {
+      stateVersion.current += 1;
+      setState((prev) => prev ? {
+        ...prev,
+        me: { ...prev.me, displayName: previousName },
+        selected: prev.selected ? {
+          ...prev.selected,
+          members: prev.selected.members.map((member) =>
+            member.id === prev.me.id ? { ...member, displayName: previousName } : member),
+        } : prev.selected,
+      } : prev);
+      setDisplayName(previousName === 'メンバー' ? '' : previousName);
+    }, { notice: 'ユーザー名を保存しました' });
+  }
+  async function saveHouseholdName() {
+    if (!selected || !renameHousehold.trim()) return;
+    const householdId = selected.id;
+    const previousName = selected.name;
+    const nextName = renameHousehold.trim();
+    setEditingListName(false);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({ ...current, name: nextName }));
+      stateVersion.current += 1;
+      setState((prev) => prev ? {
+        ...prev,
+        households: prev.households.map((household) =>
+          household.id === householdId ? { ...household, name: nextName } : household),
+      } : prev);
+    }, async () => {
+      await api(`/api/households/${householdId}`, {
+        method: 'PATCH', body: JSON.stringify({ name: nextName }),
+      });
+    }, () => {
+      updateSelected(householdId, (current) => ({ ...current, name: previousName }));
+      stateVersion.current += 1;
+      setState((prev) => prev ? {
+        ...prev,
+        households: prev.households.map((household) =>
+          household.id === householdId ? { ...household, name: previousName } : household),
+      } : prev);
+      setRenameHousehold(previousName);
     });
   }
   async function saveNameIfChanged() {
@@ -389,116 +595,429 @@ export default function App() {
     });
   }
   async function addItem() {
-    if (!selected || !itemName.trim()) return;
-    await run(async () => {
-      const result = await api<{ already: boolean }>(`/api/households/${selected.id}/items`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: itemName.trim(), storeId: itemStoreId || null, memo: itemMemo.trim(),
-          alsoFavorite, assigneeId: multiMember ? (itemAssigneeId || null) : null,
-        }),
-      });
-      setNotice(result.already ? 'すでにリストにあります' : 'リストに追加しました');
+    if (!selected || !state || !itemName.trim()) return;
+    const householdId = selected.id;
+    const name = itemName.trim();
+    const memo = itemMemo.trim();
+    const storeId = itemStoreId || null;
+    const assigneeId = multiMember ? (itemAssigneeId || null) : null;
+    const favoriteFlag = alsoFavorite;
+    const existing = selected.items.find((item) =>
+      normalize(item.name) === normalize(name) && item.storeId === storeId);
+    const closeSheet = () => {
       setItemName(''); setItemMemo(''); setAlsoFavorite(false); setItemAssigneeId('');
       setShowAddItem(false);
-      await load(selected.id);
+    };
+    if (existing) {
+      const previousAssignee = { id: existing.assigneeId, name: existing.assigneeName };
+      await optimistic(householdId, () => {
+        closeSheet();
+        if (assigneeId !== null) {
+          updateSelected(householdId, (current) => ({
+            ...current,
+            items: current.items.map((item) => item.id === existing.id
+              ? { ...item, assigneeId, assigneeName: memberName(assigneeId) } : item),
+          }));
+        }
+      }, async () => {
+        const realStoreId = await resolveId(storeId);
+        return api<{ id: string | null; already: boolean }>(`/api/households/${householdId}/items`, {
+          method: 'POST',
+          body: JSON.stringify({ name, storeId: realStoreId, memo, alsoFavorite: favoriteFlag, assigneeId }),
+        });
+      }, () => {
+        updateSelected(householdId, (current) => ({
+          ...current,
+          items: current.items.map((item) => item.id === existing.id
+            ? { ...item, assigneeId: previousAssignee.id, assigneeName: previousAssignee.name } : item),
+        }));
+      }, { notice: 'すでにリストにあります', queueKey: existing.id });
+      return;
+    }
+    const tempId = newTempId();
+    const resolveCreate = registerCreate(tempId);
+    const optimisticItem: Item = {
+      id: tempId, storeId, favoriteId: null, name, memo,
+      createdAt: new Date().toISOString(), addedByName: state.me.displayName,
+      assigneeId, assigneeName: memberName(assigneeId),
+    };
+    const result = await optimistic(householdId, () => {
+      closeSheet();
+      updateSelected(householdId, (current) => ({ ...current, items: [...current.items, optimisticItem] }));
+    }, async () => {
+      const realStoreId = await resolveId(storeId);
+      const created = await api<{ id: string | null; already: boolean }>(`/api/households/${householdId}/items`, {
+        method: 'POST',
+        body: JSON.stringify({ name, storeId: realStoreId, memo, alsoFavorite: favoriteFlag, assigneeId }),
+      });
+      if (created.already) {
+        // Another member added it first; find the real row to swap in.
+        const fresh = await api<AppState>(`/api/state?householdId=${encodeURIComponent(householdId)}`)
+          .catch(() => null);
+        const found = fresh?.selected?.items.find((item) =>
+          normalize(item.name) === normalize(name) && item.storeId === realStoreId);
+        return { ...created, id: found?.id ?? null, reconciled: found ?? null };
+      }
+      return { ...created, reconciled: null as Item | null };
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current, items: current.items.filter((item) => item.id !== tempId),
+      }));
+    }, {
+      notice: 'リストに追加しました',
+      queueKey: tempId,
+      onSuccess: (created) => {
+        if (created.already) {
+          setNotice('すでにリストにあります');
+          updateSelected(householdId, (current) => ({
+            ...current,
+            items: created.reconciled
+              ? current.items.map((item) => item.id === tempId ? created.reconciled! : item)
+              : current.items.filter((item) => item.id !== tempId),
+          }));
+        } else if (created.id) {
+          updateSelected(householdId, (current) => ({
+            ...current,
+            items: current.items.map((item) => item.id === tempId ? { ...item, id: created.id! } : item),
+            recentBought: current.recentBought.map((entry) =>
+              entry.id === tempId ? { ...entry, id: created.id! } : entry),
+          }));
+          setUndoItemId((current) => current === tempId ? created.id : current);
+        }
+      },
     });
+    resolveCreate(result?.id ?? null);
   }
   async function addFavoriteToList(favorite: Favorite) {
-    if (!selected || isListed(favorite)) return;
-    await run(async () => {
-      const result = await api<{ already: boolean }>(`/api/households/${selected.id}/items`, {
+    if (!selected || !state || isListed(favorite)) return;
+    const householdId = selected.id;
+    const tempId = newTempId();
+    const resolveCreate = registerCreate(tempId);
+    const optimisticItem: Item = {
+      id: tempId, storeId: favorite.storeId, favoriteId: favorite.id, name: favorite.name,
+      memo: '', createdAt: new Date().toISOString(), addedByName: state.me.displayName,
+      assigneeId: null, assigneeName: null,
+    };
+    const result = await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({ ...current, items: [...current.items, optimisticItem] }));
+    }, async () => {
+      const [realFavoriteId, realStoreId] = await Promise.all([
+        resolveId(favorite.id), resolveId(favorite.storeId),
+      ]);
+      const created = await api<{ id: string | null; already: boolean }>(`/api/households/${householdId}/items`, {
         method: 'POST',
-        body: JSON.stringify({ name: favorite.name, storeId: favorite.storeId, favoriteId: favorite.id }),
+        body: JSON.stringify({ name: favorite.name, storeId: realStoreId, favoriteId: realFavoriteId }),
       });
-      setNotice(result.already ? 'すでにリストにあります' : `${favorite.name}をリストに入れました`);
-      await load(selected.id);
+      if (created.already) {
+        const fresh = await api<AppState>(`/api/state?householdId=${encodeURIComponent(householdId)}`)
+          .catch(() => null);
+        const found = fresh?.selected?.items.find((item) =>
+          normalize(item.name) === normalize(favorite.name) && item.storeId === realStoreId);
+        return { ...created, id: found?.id ?? null, reconciled: found ?? null };
+      }
+      return { ...created, reconciled: null as Item | null };
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current, items: current.items.filter((item) => item.id !== tempId),
+      }));
+    }, {
+      notice: `${favorite.name}をリストに入れました`,
+      queueKey: tempId,
+      onSuccess: (created) => {
+        if (created.already) {
+          setNotice('すでにリストにあります');
+          updateSelected(householdId, (current) => ({
+            ...current,
+            items: created.reconciled
+              ? current.items.map((item) => item.id === tempId ? created.reconciled! : item)
+              : current.items.filter((item) => item.id !== tempId),
+          }));
+        } else if (created.id) {
+          updateSelected(householdId, (current) => ({
+            ...current,
+            items: current.items.map((item) => item.id === tempId ? { ...item, id: created.id! } : item),
+            recentBought: current.recentBought.map((entry) =>
+              entry.id === tempId ? { ...entry, id: created.id! } : entry),
+          }));
+          setUndoItemId((current) => current === tempId ? created.id : current);
+        }
+      },
     });
+    resolveCreate(result?.id ?? null);
   }
   async function buyItem(item: Item) {
-    if (!selected || buyingIds.has(item.id)) return;
+    if (!selected || !state || buyingIds.has(item.id)) return;
+    const householdId = selected.id;
+    const index = selected.items.findIndex((entry) => entry.id === item.id);
+    const linkedFavorite = selected.favorites.find((favorite) =>
+      favorite.id === item.favoriteId
+      || (normalize(favorite.name) === normalize(item.name) && favorite.storeId === item.storeId));
+    const previousFavorite = linkedFavorite ? { ...linkedFavorite } : null;
     setBuyingIds((current) => new Set(current).add(item.id));
     try { navigator.vibrate?.(30); } catch { /* unsupported */ }
+    let applied = false;
+    let failed = false;
+    // Start the API at tap time, in parallel with the check animation,
+    // instead of after it.
+    const requestPromise = optimistic(householdId, () => { /* removal after animation */ },
+      async () => {
+        try {
+          const realId = await resolveId(item.id);
+          await api(`/api/households/${householdId}/items/${realId}/buy`, {
+            method: 'POST', body: JSON.stringify({}),
+          });
+          return true;
+        } catch (e) { failed = true; throw e; }
+      },
+      () => {
+        if (!applied) return;
+        updateSelected(householdId, (current) => ({
+          ...current,
+          items: current.items.some((entry) => entry.id === item.id)
+            ? current.items
+            : [...current.items.slice(0, Math.max(0, index)), item, ...current.items.slice(Math.max(0, index))],
+          recentBought: current.recentBought.filter((entry) => entry.id !== item.id),
+          favorites: previousFavorite
+            ? current.favorites.map((favorite) => favorite.id === previousFavorite.id ? previousFavorite : favorite)
+            : current.favorites,
+        }));
+        setUndoItemId((current) => current === item.id ? null : current);
+      }, { queueKey: item.id });
+    pendingBuys.current.set(item.id, requestPromise.then((result) => result !== undefined));
     await new Promise((resolve) => window.setTimeout(resolve, 450));
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${item.id}/buy`, {
-        method: 'POST', body: JSON.stringify({}),
-      });
+    if (!failed) {
+      applied = true;
+      const boughtAt = new Date().toISOString();
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.filter((entry) => entry.id !== item.id),
+        recentBought: [{
+          id: item.id, name: item.name, memo: item.memo, boughtAt,
+          boughtByName: state.me.displayName, storeId: item.storeId,
+          storeName: current.stores.find((store) => store.id === item.storeId)?.name ?? null,
+        }, ...current.recentBought.filter((entry) => entry.id !== item.id)].slice(0, 30),
+        favorites: previousFavorite ? current.favorites.map((favorite) => {
+          if (favorite.id !== previousFavorite.id || !favorite.prediction) return favorite;
+          const cycleDays = favorite.prediction.cycleDays;
+          return {
+            ...favorite,
+            snoozeUntil: null, skippedDueAt: null,
+            prediction: {
+              ...favorite.prediction, lastBoughtAt: boughtAt,
+              dueAt: new Date(Date.now() + cycleDays * 86400000).toISOString(),
+              daysLeft: cycleDays, soon: false, snoozeUntil: null, skippedDueAt: null,
+            },
+          };
+        }) : current.favorites,
+      }));
       setUndoItemId(item.id);
       if (undoTimer.current) window.clearTimeout(undoTimer.current);
       undoTimer.current = window.setTimeout(() => setUndoItemId(null), 6000);
-      await load(selected.id);
-    });
+    }
+    await requestPromise;
     setBuyingIds((current) => { const next = new Set(current); next.delete(item.id); return next; });
   }
   async function restoreItem(itemId: string) {
     if (!selected) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${itemId}/restore`, {
+    const householdId = selected.id;
+    let index = selected.recentBought.findIndex((entry) => entry.id === itemId);
+    let entry = selected.recentBought[index];
+    if (!entry) {
+      // The optimistic temp id may already have been swapped for the
+      // real id by a background sync; look the entry up by real id.
+      const realId = await resolveId(itemId).catch(() => null);
+      const current = stateRef.current?.selected;
+      if (!realId || !current || current.id !== householdId) return;
+      index = current.recentBought.findIndex((bought) => bought.id === realId);
+      entry = current.recentBought[index];
+      if (!entry) return;
+      itemId = realId;
+    }
+    const linkedFavorite = selected.favorites.find((favorite) =>
+      normalize(favorite.name) === normalize(entry.name) && favorite.storeId === entry.storeId);
+    const restoredItem: Item = {
+      id: entry.id, storeId: entry.storeId, favoriteId: linkedFavorite?.id ?? null,
+      name: entry.name, memo: entry.memo, createdAt: entry.boughtAt,
+      addedByName: entry.boughtByName, assigneeId: null, assigneeName: null,
+    };
+    const pendingBuy = pendingBuys.current.get(itemId);
+    await optimistic(householdId, () => {
+      setUndoItemId((current) => current === itemId ? null : current);
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.some((item) => item.id === itemId)
+          ? current.items : [...current.items, restoredItem],
+        recentBought: current.recentBought.filter((bought) => bought.id !== itemId),
+      }));
+    }, async () => {
+      // Undo tapped while the buy is still in flight: if the buy failed,
+      // the item never left the list on the server, so nothing to restore.
+      if (pendingBuy && !(await pendingBuy)) return;
+      const realId = await resolveId(itemId);
+      await api(`/api/households/${householdId}/items/${realId}/restore`, {
         method: 'POST', body: JSON.stringify({}),
       });
-      setUndoItemId(null);
-      setNotice('リストに戻しました');
-      await load(selected.id);
-    });
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.filter((item) => item.id !== itemId),
+        recentBought: current.recentBought.some((bought) => bought.id === itemId)
+          ? current.recentBought
+          : [...current.recentBought.slice(0, Math.max(0, index)), entry,
+            ...current.recentBought.slice(Math.max(0, index))],
+      }));
+    }, { notice: 'リストに戻しました', queueKey: itemId });
   }
   async function deleteItem(itemId: string) {
     if (!selected) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${itemId}`, { method: 'DELETE' });
-      setNotice('削除しました');
-      await load(selected.id);
-    });
+    const householdId = selected.id;
+    const itemIndex = selected.items.findIndex((item) => item.id === itemId);
+    const item = selected.items[itemIndex];
+    const historyIndex = selected.recentBought.findIndex((entry) => entry.id === itemId);
+    const historyEntry = selected.recentBought[historyIndex];
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.filter((entry) => entry.id !== itemId),
+        recentBought: current.recentBought.filter((entry) => entry.id !== itemId),
+      }));
+    }, async () => {
+      const realId = await resolveId(itemId);
+      await api(`/api/households/${householdId}/items/${realId}`, { method: 'DELETE' });
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: item && !current.items.some((entry) => entry.id === itemId)
+          ? [...current.items.slice(0, Math.max(0, itemIndex)), item,
+            ...current.items.slice(Math.max(0, itemIndex))]
+          : current.items,
+        recentBought: historyEntry && !current.recentBought.some((entry) => entry.id === itemId)
+          ? [...current.recentBought.slice(0, Math.max(0, historyIndex)), historyEntry,
+            ...current.recentBought.slice(Math.max(0, historyIndex))]
+          : current.recentBought,
+      }));
+    }, { notice: '削除しました', queueKey: itemId });
   }
   async function saveEditingItem() {
     if (!selected || !editingItem || !editingItem.name.trim()) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${editingItem.id}`, {
+    const householdId = selected.id;
+    const draft = editingItem;
+    const previous = selected.items.find((item) => item.id === draft.id);
+    const next: Item = {
+      ...draft, name: draft.name.trim(), memo: draft.memo.trim(),
+      assigneeId: multiMember ? draft.assigneeId : (previous?.assigneeId ?? null),
+      assigneeName: multiMember ? memberName(draft.assigneeId) : (previous?.assigneeName ?? null),
+    };
+    const favoriteFlag = alsoFavorite;
+    setEditingItem(null); setAlsoFavorite(false);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === draft.id ? next : item),
+      }));
+    }, async () => {
+      const [realId, realStoreId] = await Promise.all([resolveId(draft.id), resolveId(draft.storeId)]);
+      await api(`/api/households/${householdId}/items/${realId}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          name: editingItem.name.trim(), storeId: editingItem.storeId,
-          memo: editingItem.memo.trim(),
-          assigneeId: multiMember ? editingItem.assigneeId : undefined,
-          alsoFavorite,
+          name: next.name, storeId: realStoreId, memo: next.memo,
+          assigneeId: multiMember ? draft.assigneeId : undefined,
+          alsoFavorite: favoriteFlag,
         }),
       });
-      setEditingItem(null); setAlsoFavorite(false);
-      await load(selected.id);
-    });
+    }, () => {
+      if (!previous) return;
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === draft.id ? previous : item),
+      }));
+    }, { queueKey: draft.id });
   }
   async function saveEditingHistory() {
     if (!selected || !editingHistory || !editingHistory.name.trim()) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${editingHistory.id}`, {
+    const householdId = selected.id;
+    const draft = editingHistory;
+    const previous = selected.recentBought.find((entry) => entry.id === draft.id);
+    const next: HistoryItem = {
+      ...draft, name: draft.name.trim(), memo: draft.memo.trim(),
+      storeName: selected.stores.find((store) => store.id === draft.storeId)?.name ?? null,
+    };
+    const favoriteFlag = alsoFavorite;
+    setEditingHistory(null); setAlsoFavorite(false);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        recentBought: current.recentBought.map((entry) => entry.id === draft.id ? next : entry),
+      }));
+    }, async () => {
+      const [realId, realStoreId] = await Promise.all([resolveId(draft.id), resolveId(draft.storeId)]);
+      await api(`/api/households/${householdId}/items/${realId}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          name: editingHistory.name.trim(), storeId: editingHistory.storeId,
-          memo: editingHistory.memo.trim(), alsoFavorite,
+          name: next.name, storeId: realStoreId, memo: next.memo, alsoFavorite: favoriteFlag,
         }),
       });
-      setEditingHistory(null); setAlsoFavorite(false);
-      await load(selected.id);
-    });
+    }, () => {
+      if (!previous) return;
+      updateSelected(householdId, (current) => ({
+        ...current,
+        recentBought: current.recentBought.map((entry) => entry.id === draft.id ? previous : entry),
+      }));
+    }, { queueKey: draft.id });
   }
   async function assignItemTo(assigneeId: string | null) {
     if (!selected || !assignItem) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/${assignItem.id}`, {
+    const householdId = selected.id;
+    const target = assignItem;
+    setAssignItem(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === target.id
+          ? { ...item, assigneeId, assigneeName: memberName(assigneeId) } : item),
+      }));
+    }, async () => {
+      const realId = await resolveId(target.id);
+      await api(`/api/households/${householdId}/items/${realId}`, {
         method: 'PATCH', body: JSON.stringify({ assigneeId }),
       });
-      setAssignItem(null); setNotice('担当を割り振りました');
-      await load(selected.id);
-    });
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === target.id
+          ? { ...item, assigneeId: target.assigneeId, assigneeName: target.assigneeName } : item),
+      }));
+    }, { notice: '担当を割り振りました', queueKey: target.id });
   }
   async function assignStoreTo(assigneeId: string | null) {
     if (!selected || !assignStore) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/items/assign-bulk`, {
-        method: 'PATCH', body: JSON.stringify({ storeId: assignStore.id, assigneeId }),
+    const householdId = selected.id;
+    const target = assignStore;
+    const previous = selected.items
+      .filter((item) => item.storeId === target.id)
+      .map((item) => ({ id: item.id, assigneeId: item.assigneeId, assigneeName: item.assigneeName }));
+    setAssignStore(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.storeId === target.id
+          ? { ...item, assigneeId, assigneeName: memberName(assigneeId) } : item),
+      }));
+    }, async () => {
+      const realStoreId = await resolveId(target.id);
+      await api(`/api/households/${householdId}/items/assign-bulk`, {
+        method: 'PATCH', body: JSON.stringify({ storeId: realStoreId, assigneeId }),
       });
-      setAssignStore(null); setNotice('担当を割り振りました');
-      await load(selected.id);
-    });
+    }, () => {
+      const byId = new Map(previous.map((entry) => [entry.id, entry]));
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => {
+          const before = byId.get(item.id);
+          return before ? { ...item, assigneeId: before.assigneeId, assigneeName: before.assigneeName } : item;
+        }),
+      }));
+    }, { notice: '担当を割り振りました' });
   }
   function openFavoriteDraft(favorite?: Favorite) {
     setFavoriteDeleteArmed(false);
@@ -514,75 +1033,327 @@ export default function App() {
   }
   async function saveFavorite() {
     if (!selected || !favoriteDraft || !favoriteDraft.name.trim()) return;
-    await run(async () => {
-      const body = JSON.stringify({
-        name: favoriteDraft.name.trim(),
-        storeId: favoriteDraft.storeId || null,
-        cycleDays: favoriteDraft.unknown ? null : favoriteDraft.cycleDays,
-        lastBoughtDate: favoriteDraft.lastBoughtDate || null,
-      });
-      if (favoriteDraft.id) {
-        await api(`/api/households/${selected.id}/favorites/${favoriteDraft.id}`, { method: 'PATCH', body });
-      } else {
-        await api(`/api/households/${selected.id}/favorites`, { method: 'POST', body });
+    const householdId = selected.id;
+    const draft = favoriteDraft;
+    const name = draft.name.trim();
+    const storeId = draft.storeId || null;
+    const cycleDays = draft.unknown ? null : draft.cycleDays;
+    const lastBoughtDate = draft.lastBoughtDate || null;
+    setFavoriteDraft(null);
+    if (draft.id) {
+      const previous = selected.favorites.find((favorite) => favorite.id === draft.id);
+      if (!previous) return;
+      const next: Favorite = {
+        ...previous, name, storeId, cycleDays, lastBoughtDate,
+        prediction: previous.prediction?.source === 'history'
+          ? previous.prediction
+          : guidePrediction(cycleDays, lastBoughtDate, previous.snoozeUntil, previous.skippedDueAt),
+      };
+      await optimistic(householdId, () => {
+        updateSelected(householdId, (current) => ({
+          ...current,
+          favorites: current.favorites.map((favorite) => favorite.id === draft.id ? next : favorite),
+        }));
+      }, async () => {
+        const [realId, realStoreId] = await Promise.all([resolveId(draft.id), resolveId(storeId)]);
+        await api(`/api/households/${householdId}/favorites/${realId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name, storeId: realStoreId, cycleDays, lastBoughtDate }),
+        });
+      }, () => {
+        updateSelected(householdId, (current) => ({
+          ...current,
+          favorites: current.favorites.map((favorite) => favorite.id === draft.id ? previous : favorite),
+        }));
+      }, { queueKey: draft.id });
+      return;
+    }
+    const tempId = newTempId();
+    const resolveCreate = registerCreate(tempId);
+    const optimisticFavorite: Favorite = {
+      id: tempId, storeId, name, emoji: '', cycleDays, lastBoughtDate,
+      snoozeUntil: null, skippedDueAt: null,
+      prediction: guidePrediction(cycleDays, lastBoughtDate, null, null),
+    };
+    const result = await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current, favorites: [...current.favorites, optimisticFavorite],
+      }));
+    }, async () => {
+      const realStoreId = await resolveId(storeId);
+      const created = await api<{ id: string | null; already: boolean }>(
+        `/api/households/${householdId}/favorites`, {
+          method: 'POST',
+          body: JSON.stringify({ name, storeId: realStoreId, cycleDays, lastBoughtDate }),
+        });
+      if (created.already) {
+        const fresh = await api<AppState>(`/api/state?householdId=${encodeURIComponent(householdId)}`)
+          .catch(() => null);
+        const found = fresh?.selected?.favorites.find((favorite) =>
+          normalize(favorite.name) === normalize(name) && favorite.storeId === realStoreId);
+        return { ...created, id: found?.id ?? null, reconciled: found ?? null };
       }
-      setFavoriteDraft(null);
-      await load(selected.id);
+      return { ...created, reconciled: null as Favorite | null };
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current, favorites: current.favorites.filter((favorite) => favorite.id !== tempId),
+      }));
+    }, {
+      queueKey: tempId,
+      onSuccess: (created) => {
+        if (created.already) {
+          setNotice('すでに登録されています');
+          updateSelected(householdId, (current) => ({
+            ...current,
+            favorites: created.reconciled
+              ? current.favorites.map((favorite) => favorite.id === tempId ? created.reconciled! : favorite)
+              : current.favorites.filter((favorite) => favorite.id !== tempId),
+          }));
+        } else if (created.id) {
+          updateSelected(householdId, (current) => ({
+            ...current,
+            favorites: current.favorites.map((favorite) =>
+              favorite.id === tempId ? { ...favorite, id: created.id! } : favorite),
+            items: current.items.map((item) =>
+              item.favoriteId === tempId ? { ...item, favoriteId: created.id } : item),
+          }));
+        }
+      },
     });
+    resolveCreate(result?.id ?? null);
   }
   async function deleteFavorite(favoriteId: string) {
     if (!selected) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/favorites/${favoriteId}`, { method: 'DELETE' });
-      setNotice('削除しました');
-      await load(selected.id);
-    });
+    const householdId = selected.id;
+    const index = selected.favorites.findIndex((favorite) => favorite.id === favoriteId);
+    const favorite = selected.favorites[index];
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current, favorites: current.favorites.filter((entry) => entry.id !== favoriteId),
+      }));
+    }, async () => {
+      const realId = await resolveId(favoriteId);
+      await api(`/api/households/${householdId}/favorites/${realId}`, { method: 'DELETE' });
+    }, () => {
+      if (!favorite) return;
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.some((entry) => entry.id === favoriteId)
+          ? current.favorites
+          : [...current.favorites.slice(0, Math.max(0, index)), favorite,
+            ...current.favorites.slice(Math.max(0, index))],
+      }));
+    }, { notice: '削除しました', queueKey: favoriteId });
   }
   async function snoozeFavorite(days: number) {
     if (!selected || !snoozeTarget) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/favorites/${snoozeTarget.id}/snooze`, {
+    const householdId = selected.id;
+    const target = snoozeTarget;
+    const until = new Date(Date.now() + days * 86400000).toISOString();
+    setSnoozeTarget(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === target.id ? {
+          ...favorite, snoozeUntil: until, skippedDueAt: null,
+          prediction: favorite.prediction
+            ? { ...favorite.prediction, soon: false, snoozeUntil: until, skippedDueAt: null }
+            : favorite.prediction,
+        } : favorite),
+      }));
+    }, async () => {
+      const realId = await resolveId(target.id);
+      await api(`/api/households/${householdId}/favorites/${realId}/snooze`, {
         method: 'POST', body: JSON.stringify({ days }),
       });
-      setSnoozeTarget(null);
-      await load(selected.id);
-    });
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === target.id ? target : favorite),
+      }));
+    }, { queueKey: target.id });
   }
   async function skipFavorite() {
     if (!selected || !snoozeTarget) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/favorites/${snoozeTarget.id}/skip`, {
+    const householdId = selected.id;
+    const target = snoozeTarget;
+    const cycleDays = target.prediction?.cycleDays ?? target.cycleDays ?? 14;
+    const dueAt = new Date(Date.now() + cycleDays * 86400000).toISOString();
+    setSnoozeTarget(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === target.id ? {
+          ...favorite, snoozeUntil: null, skippedDueAt: dueAt,
+          prediction: favorite.prediction ? {
+            ...favorite.prediction, dueAt, daysLeft: cycleDays, soon: false,
+            snoozeUntil: null, skippedDueAt: dueAt,
+          } : favorite.prediction,
+        } : favorite),
+      }));
+    }, async () => {
+      const realId = await resolveId(target.id);
+      await api(`/api/households/${householdId}/favorites/${realId}/skip`, {
         method: 'POST',
-        body: JSON.stringify({ cycleDays: snoozeTarget.prediction?.cycleDays }),
+        body: JSON.stringify({ cycleDays: target.prediction?.cycleDays }),
       });
-      setSnoozeTarget(null);
-      await load(selected.id);
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === target.id ? target : favorite),
+      }));
+    }, { queueKey: target.id });
+  }
+  async function clearSnooze(favoriteId: string) {
+    if (!selected) return;
+    const householdId = selected.id;
+    const previous = selected.favorites.find((favorite) => favorite.id === favoriteId);
+    setFavoriteDraft(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === favoriteId ? {
+          ...favorite, snoozeUntil: null, skippedDueAt: null,
+          prediction: favorite.prediction ? {
+            ...favorite.prediction, snoozeUntil: null, skippedDueAt: null,
+            soon: favorite.prediction.daysLeft <= soonWindowDays(favorite.prediction.cycleDays),
+          } : favorite.prediction,
+        } : favorite),
+      }));
+    }, async () => {
+      const realId = await resolveId(favoriteId);
+      await api(`/api/households/${householdId}/favorites/${realId}/clear-snooze`,
+        { method: 'POST', body: JSON.stringify({}) });
+    }, () => {
+      if (!previous) return;
+      updateSelected(householdId, (current) => ({
+        ...current,
+        favorites: current.favorites.map((favorite) => favorite.id === favoriteId ? previous : favorite),
+      }));
+    }, { queueKey: favoriteId });
+  }
+  async function addStoreCandidate(name: string) {
+    if (!selected) return;
+    const householdId = selected.id;
+    const tempId = newTempId();
+    const resolveCreate = registerCreate(tempId);
+    const result = await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => current.stores.some((store) => store.id === tempId)
+        ? current
+        : { ...current, stores: [...current.stores, { id: tempId, name, emoji: '' }] });
+    }, async () => api<{ id: string }>(`/api/households/${householdId}/stores`, {
+      method: 'POST', body: JSON.stringify({ name }),
+    }), () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        stores: current.stores.filter((store) => store.id !== tempId),
+        items: current.items.map((item) => item.storeId === tempId ? { ...item, storeId: null } : item),
+        favorites: current.favorites.map((favorite) =>
+          favorite.storeId === tempId ? { ...favorite, storeId: null } : favorite),
+      }));
+      setSelectedStoreId((current) => current === tempId ? 'all' : current);
+      setItemStoreId((current) => current === tempId ? '' : current);
+    }, {
+      queueKey: tempId,
+      onSuccess: (created) => {
+        updateSelected(householdId, (current) => ({
+          ...current,
+          stores: current.stores.map((store) => store.id === tempId ? { ...store, id: created.id } : store),
+          items: current.items.map((item) => item.storeId === tempId ? { ...item, storeId: created.id } : item),
+          favorites: current.favorites.map((favorite) =>
+            favorite.storeId === tempId ? { ...favorite, storeId: created.id } : favorite),
+        }));
+        setSelectedStoreId((current) => current === tempId ? created.id : current);
+        setItemStoreId((current) => current === tempId ? created.id : current);
+      },
     });
+    resolveCreate(result?.id ?? null);
   }
   async function saveStore() {
     if (!selected || !storeDraft || !storeDraft.name.trim()) return;
-    await run(async () => {
-      if (storeDraft.id) {
-        await api(`/api/households/${selected.id}/stores/${storeDraft.id}`, {
-          method: 'PATCH', body: JSON.stringify({ name: storeDraft.name.trim() }),
+    const householdId = selected.id;
+    const draft = storeDraft;
+    const name = draft.name.trim();
+    setStoreDraft(null);
+    if (draft.id) {
+      const previous = selected.stores.find((store) => store.id === draft.id);
+      await optimistic(householdId, () => {
+        updateSelected(householdId, (current) => ({
+          ...current,
+          stores: current.stores.map((store) => store.id === draft.id ? { ...store, name } : store),
+          recentBought: current.recentBought.map((entry) =>
+            entry.storeId === draft.id ? { ...entry, storeName: name } : entry),
+        }));
+      }, async () => {
+        const realId = await resolveId(draft.id);
+        await api(`/api/households/${householdId}/stores/${realId}`, {
+          method: 'PATCH', body: JSON.stringify({ name }),
         });
-      } else {
-        await api(`/api/households/${selected.id}/stores`, {
-          method: 'POST', body: JSON.stringify({ name: storeDraft.name.trim() }),
-        });
-      }
-      setStoreDraft(null);
-      await load(selected.id);
-    });
+      }, () => {
+        if (!previous) return;
+        updateSelected(householdId, (current) => ({
+          ...current,
+          stores: current.stores.map((store) => store.id === draft.id ? previous : store),
+          recentBought: current.recentBought.map((entry) =>
+            entry.storeId === draft.id ? { ...entry, storeName: previous.name } : entry),
+        }));
+      }, { queueKey: draft.id });
+      return;
+    }
+    await addStoreCandidate(name);
   }
   async function deleteStore(storeId: string) {
     if (!selected) return;
-    await run(async () => {
-      await api(`/api/households/${selected.id}/stores/${storeId}`, { method: 'DELETE' });
-      if (selectedStoreId === storeId) setSelectedStoreId('all');
-      setNotice('店を削除しました');
-      await load(selected.id);
-    });
+    const householdId = selected.id;
+    const index = selected.stores.findIndex((store) => store.id === storeId);
+    const store = selected.stores[index];
+    const itemIds = selected.items.filter((item) => item.storeId === storeId).map((item) => item.id);
+    const favoriteIds = selected.favorites.filter((favorite) => favorite.storeId === storeId).map((f) => f.id);
+    const historyIds = selected.recentBought.filter((entry) => entry.storeId === storeId).map((entry) => entry.id);
+    if (selectedStoreId === storeId) setSelectedStoreId('all');
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        stores: current.stores.filter((entry) => entry.id !== storeId),
+        items: current.items.map((item) => item.storeId === storeId ? { ...item, storeId: null } : item),
+        favorites: current.favorites.map((favorite) =>
+          favorite.storeId === storeId ? { ...favorite, storeId: null } : favorite),
+        recentBought: current.recentBought.map((entry) =>
+          entry.storeId === storeId ? { ...entry, storeId: null, storeName: null } : entry),
+      }));
+    }, async () => {
+      const realId = await resolveId(storeId);
+      await api(`/api/households/${householdId}/stores/${realId}`, { method: 'DELETE' });
+    }, () => {
+      if (!store) return;
+      updateSelected(householdId, (current) => ({
+        ...current,
+        stores: current.stores.some((entry) => entry.id === storeId)
+          ? current.stores
+          : [...current.stores.slice(0, Math.max(0, index)), store,
+            ...current.stores.slice(Math.max(0, index))],
+        items: current.items.map((item) =>
+          itemIds.includes(item.id) && item.storeId === null ? { ...item, storeId } : item),
+        favorites: current.favorites.map((favorite) =>
+          favoriteIds.includes(favorite.id) && favorite.storeId === null ? { ...favorite, storeId } : favorite),
+        recentBought: current.recentBought.map((entry) =>
+          historyIds.includes(entry.id) && entry.storeId === null
+            ? { ...entry, storeId, storeName: store.name } : entry),
+      }));
+    }, { notice: '店を削除しました', queueKey: storeId });
+  }
+  async function clearHistory() {
+    if (!selected) return;
+    const householdId = selected.id;
+    const previous = selected.recentBought;
+    setConfirmClearHistory(false);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({ ...current, recentBought: [] }));
+    }, async () => {
+      await api(`/api/households/${householdId}/history`, { method: 'DELETE' });
+    }, () => {
+      updateSelected(householdId, (current) => ({ ...current, recentBought: previous }));
+    }, { notice: '履歴を削除しました' });
   }
 
   if (!state) {
@@ -742,12 +1513,7 @@ export default function App() {
                   <div className="chip-wrap">
                     {STORE_CANDIDATES.map((name) => (
                       <button key={name} type="button" className="chip"
-                        onClick={() => run(async () => {
-                          await api(`/api/households/${selected.id}/stores`, {
-                            method: 'POST', body: JSON.stringify({ name }),
-                          });
-                          await load(selected.id);
-                        })}><Plus size={14} aria-hidden />{name}</button>
+                        onClick={() => void addStoreCandidate(name)}><Plus size={14} aria-hidden />{name}</button>
                     ))}
                   </div>
                 )}
@@ -1222,12 +1988,7 @@ export default function App() {
           </label>
           {favoriteDraft.id && favoriteDraft.snoozed && (
             <div className="snooze-clear-row"><span>「あとで」中</span>
-            <button type="button" className="text-button" onClick={() => run(async () => {
-              await api(`/api/households/${selected.id}/favorites/${favoriteDraft.id}/clear-snooze`,
-                { method: 'POST', body: JSON.stringify({}) });
-              setFavoriteDraft(null);
-              await load(selected.id);
-            })}>今すぐ出す</button></div>
+            <button type="button" className="text-button" onClick={() => void clearSnooze(favoriteDraft.id!)}>今すぐ出す</button></div>
           )}
         </Sheet>
       )}
@@ -1281,12 +2042,7 @@ export default function App() {
             {STORE_CANDIDATES.filter((name) => !selected.stores.some((s) => s.name === name))
               .map((name) => (
                 <button key={name} type="button" className="chip"
-                  onClick={() => run(async () => {
-                    await api(`/api/households/${selected.id}/stores`, {
-                      method: 'POST', body: JSON.stringify({ name }),
-                    });
-                    await load(selected.id);
-                  })}><Plus size={14} aria-hidden />{name}</button>
+                  onClick={() => void addStoreCandidate(name)}><Plus size={14} aria-hidden />{name}</button>
               ))}
           </div>
         </Sheet>
@@ -1313,12 +2069,7 @@ export default function App() {
       {confirmClearHistory && (
         <Sheet title="履歴を全部削除" onClose={() => setConfirmClearHistory(false)}
           footer={<>
-            <button type="button" className="danger wide armed" onClick={() => run(async () => {
-              await api(`/api/households/${selected.id}/history`, { method: 'DELETE' });
-              setConfirmClearHistory(false);
-              setNotice('履歴を削除しました');
-              await load(selected.id);
-            })}><Trash2 size={17} aria-hidden />本当に全部削除する</button>
+            <button type="button" className="danger wide armed" onClick={() => void clearHistory()}><Trash2 size={17} aria-hidden />本当に全部削除する</button>
             <button type="button" className="wide" onClick={() => setConfirmClearHistory(false)}>やめる</button>
           </>}>
           <p className="clear-history-note">買った履歴全{selected.recentBought.length}件を全部削除するよ。なくなりそうな時期の予測の材料も一緒に消えて、元に戻せないよ。</p>
@@ -1356,13 +2107,7 @@ export default function App() {
                     onChange={(e) => setRenameHousehold(e.target.value)} />
                   <button type="button" className="primary save-button"
                     disabled={!renameHousehold.trim() || renameHousehold.trim() === selected.name}
-                    onClick={() => run(async () => {
-                      await api(`/api/households/${selected.id}`, {
-                        method: 'PATCH', body: JSON.stringify({ name: renameHousehold.trim() }),
-                      });
-                      setEditingListName(false);
-                      await load(selected.id);
-                    })}>保存</button>
+                    onClick={() => void saveHouseholdName()}>保存</button>
                   <button type="button" onClick={() => { setRenameHousehold(selected.name); setEditingListName(false); }}>やめる</button>
                 </div>
               )}

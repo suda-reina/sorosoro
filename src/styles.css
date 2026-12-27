@@ -109,6 +109,12 @@ a { color: var(--accent); }
   font-weight: 900;
 }
 .wide { width: 100%; margin-top: 0.8rem; background: var(--surface-alt); }
+/* Primary must win over .wide / .inline-form button surface backgrounds,
+   otherwise white text lands on pale green. */
+.wide.primary, .inline-form button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
 .muted, small, .hint, .memo-line, .days-left { font-size: 13px; color: var(--dim); }
 .alert {
   background: var(--danger-soft); color: var(--danger);
