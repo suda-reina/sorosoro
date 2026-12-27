@@ -7,6 +7,7 @@ import {
   LayoutGrid, Plus, RotateCcw, Search, Settings, Store as StoreIcon, Trash2, UserRound, X, ChevronDown, Copy, Users,
 } from 'lucide-react';
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
+import { inviteLink, normalizeInviteCode, takeJoinParam } from './invite';
 
 const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ', 'ホームセンター', 'ネット'];
 const FAVORITE_CANDIDATES: { name: string; cycleDays: number; storeId?: string }[] = [
@@ -231,6 +232,8 @@ export default function App() {
   const [householdName, setHouseholdName] = useState('うちのリスト');
   const [renameHousehold, setRenameHousehold] = useState('');
   const [joinCode, setJoinCode] = useState('');
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(null);
+  const [joiningLink, setJoiningLink] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [showAddItem, setShowAddItem] = useState(false);
@@ -272,6 +275,7 @@ export default function App() {
   const pendingBuys = useRef(new Map<string, Promise<boolean>>());
   const stateRef = useRef<AppState | null>(null);
   const autoCreating = useRef(false);
+  const initialLoadStarted = useRef(false);
   const [hintCount] = useState(() => {
     const count = Number(localStorage.getItem('sorosoro:hintCount') ?? '0');
     localStorage.setItem('sorosoro:hintCount', String(count + 1));
@@ -318,7 +322,42 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => { load().catch((e: Error) => setError(e.message)); }, [load]);
+  useEffect(() => {
+    // Guard against StrictMode double-invoking effects in development:
+    // joining (and stripping the code from the URL) must happen once.
+    if (initialLoadStarted.current) return;
+    initialLoadStarted.current = true;
+    const joinParam = takeJoinParam(window.location.search);
+    if (!joinParam) {
+      load().catch((e: Error) => setError(e.message));
+      return;
+    }
+    // Remove the code from the address bar right away so it does not
+    // stay in browser history or get re-shared by accident.
+    window.history.replaceState(
+      null, '',
+      `${window.location.pathname}${joinParam.restSearch}${window.location.hash}`,
+    );
+    if (!joinParam.code.trim()) {
+      // Malformed link (empty code): own list + error, no username screen.
+      load()
+        .catch(() => undefined)
+        .then(() => setError('招待リンクが無効です。リンクが古くないか確認してね'));
+      return;
+    }
+    void (async () => {
+      // Prefill the username if this visitor already has one. Fetching
+      // state directly (not load()) avoids auto-creating their own list
+      // before they join the invited one.
+      try {
+        const data = await api<AppState>('/api/state');
+        if (data.me.displayName && data.me.displayName !== 'メンバー') {
+          setDisplayName(data.me.displayName);
+        }
+      } catch { /* join screen still works; joining creates the session */ }
+      setPendingJoinCode(joinParam.code);
+    })();
+  }, [load]);
 
   useEffect(() => {
     if (!notice) return;
@@ -593,13 +632,64 @@ export default function App() {
       await load(result.id);
     });
   }
+  const hasUsername = Boolean(
+    state?.me.displayName && state.me.displayName !== 'メンバー',
+  );
+  async function joinFromLink() {
+    if (pendingJoinCode === null || !displayName.trim() || joiningLink) return;
+    setJoiningLink(true);
+    setError('');
+    let result: { id: string };
+    try {
+      await api('/api/me', {
+        method: 'PATCH', body: JSON.stringify({ displayName: displayName.trim() }),
+      });
+      result = await api<{ id: string }>('/api/households/join', {
+        method: 'POST', body: JSON.stringify({ inviteCode: pendingJoinCode }),
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '';
+      if (message === '招待コードが見つかりません' || message === '招待コードを入力してください') {
+        // Invalid/expired link: fall back to the visitor's own list
+        // (auto-created on first visit) and tell them what happened.
+        setPendingJoinCode(null);
+        try { await load(); } catch { /* error below still applies */ }
+        setError('招待リンクが無効です。リンクが古くないか確認してね');
+      } else {
+        // Transient failure: stay on the join screen so they can retry.
+        setError(message || '参加できませんでした。もう一度試してね');
+      }
+      setJoiningLink(false);
+      return;
+    }
+    saveHouseholdId(result.id);
+    localStorage.setItem(
+      `sorosoro:invite:${result.id}`, normalizeInviteCode(pendingJoinCode),
+    );
+    try {
+      await load(result.id);
+      setPendingJoinCode(null);
+      setNotice('リストに参加しました');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '読み込みに失敗しました');
+    } finally {
+      setJoiningLink(false);
+    }
+  }
   async function joinHousehold() {
+    if (!hasUsername && !displayName.trim()) {
+      setError('ユーザー名を入れてね');
+      return;
+    }
     await run(async () => {
       await saveNameIfChanged();
       const result = await api<{ id: string }>('/api/households/join', {
         method: 'POST', body: JSON.stringify({ inviteCode: joinCode }),
       });
       saveHouseholdId(result.id);
+      localStorage.setItem(
+        `sorosoro:invite:${result.id}`, normalizeInviteCode(joinCode),
+      );
       setJoinCode(''); setShowHouseholds(false);
       await load(result.id);
     });
@@ -1366,6 +1456,28 @@ export default function App() {
     }, { notice: '履歴を削除しました' });
   }
 
+  if (pendingJoinCode !== null) {
+    return (
+      <main className="shell scroll-shell">
+        <header className="hero">
+          <p className="eyebrow">買い忘れ防止</p>
+          <h1>そろそろ</h1>
+        </header>
+        {error && <p className="alert">{error}</p>}
+        <form className="card" onSubmit={(e) => { e.preventDefault(); void joinFromLink(); }}>
+          <h2>リストに参加する</h2>
+          <label>ユーザー名
+            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="ユーザー名" maxLength={40} autoComplete="nickname" />
+          </label>
+          <button type="submit" className="primary wide"
+            disabled={!displayName.trim() || joiningLink}>
+            {joiningLink ? '参加中…' : '参加する'}
+          </button>
+        </form>
+      </main>
+    );
+  }
   if (!state) {
     return <main className="shell"><p className="muted">{error || '読み込み中…'}</p></main>;
   }
@@ -1394,7 +1506,8 @@ export default function App() {
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               autoCapitalize="characters" />
           </label>
-          <button onClick={joinHousehold}>参加する</button>
+          <button onClick={joinHousehold} disabled={!joinCode.trim() || (!hasUsername && !displayName.trim())}>参加する</button>
+          {!hasUsername && !displayName.trim() && <p className="muted">先にユーザー名を入れてね</p>}
         </section>
         <p className="muted">
           <a href="/privacy.html">プライバシーポリシー</a>{' / '}
@@ -2152,14 +2265,32 @@ export default function App() {
 
             <section>
               <h3 className="settings-heading">招待する</h3>
-              <p className="muted">家族に伝えて入力してもらってね。</p>
+              <p className="muted">リンクを送るか、コードを伝えてね。</p>
               {inviteCode ? (
                 <>
                   <p className="invite-code">{inviteCode}</p>
                   <button type="button" className="primary wide invite-copy" onClick={() => {
-                    void navigator.clipboard?.writeText(inviteCode);
-                    setNotice('招待コードをコピーしました');
+                    void (async () => {
+                      try {
+                        await navigator.clipboard.writeText(inviteCode);
+                        setNotice('招待コードをコピーしました');
+                      } catch {
+                        setError('コードをコピーできませんでした');
+                      }
+                    })();
                   }}><Copy size={15} aria-hidden />コピー</button>
+                  <button type="button" className="wide invite-copy" onClick={() => {
+                    void (async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          inviteLink(window.location.origin, inviteCode),
+                        );
+                        setNotice('招待リンクをコピーしました');
+                      } catch {
+                        setError('リンクをコピーできませんでした');
+                      }
+                    })();
+                  }}><Copy size={15} aria-hidden />リンクをコピー</button>
                 </>
               ) : (
                 <p className="muted">この端末ではコードを保存して表示します。表示されないときは作り直してね。</p>
@@ -2184,9 +2315,14 @@ export default function App() {
                 <span className="inline-form">
                   <input value={joinCode} placeholder="招待コード" autoCapitalize="characters" className="join-code-input"
                     aria-label="招待コード" onChange={(e) => setJoinCode(e.target.value.toUpperCase())} />
-                  <button type="button" className="save-button alt-button" disabled={!joinCode.trim()} onClick={joinHousehold}>参加</button>
+                  <button type="button" className="save-button alt-button"
+                    disabled={!joinCode.trim() || (!hasUsername && !displayName.trim())}
+                    onClick={joinHousehold}>参加</button>
                 </span>
               </label>
+              {!hasUsername && !displayName.trim() && (
+                <p className="muted">参加する前に、上のユーザー名を入れてね</p>
+              )}
               <label>新しいリストを作る
                 <span className="inline-form">
                   <input value={householdName} aria-label="新しいリスト名" placeholder="例：実家のリスト"
