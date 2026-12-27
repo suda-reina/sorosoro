@@ -1639,7 +1639,7 @@ export default function App() {
               )}
             </div>
             {selected.recentBought.length === 0 ? (
-              <p className="empty-card history-empty">まだ買ったものはないよ。リストの品物をタップして買ったことにすると、ここに残るよ。</p>
+              <p className="empty-card history-empty">まだ買ったものはないよ。リストの品物を買ったことにすると、ここに残るよ。</p>
             ) : (
               <>
                 {historyGroupsLabeled.map((group) => (
