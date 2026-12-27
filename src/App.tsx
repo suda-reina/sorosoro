@@ -213,7 +213,7 @@ export default function App() {
     const query = id ? `?householdId=${encodeURIComponent(id)}` : '';
     const data = await api<AppState>(`/api/state${query}`);
     setState(data);
-    setDisplayName(data.me.displayName);
+    setDisplayName(!data.selected && data.me.displayName === 'メンバー' ? '' : data.me.displayName);
     if (data.selected) {
       saveHouseholdId(data.selected.id);
       setRenameHousehold(data.selected.name);
@@ -306,8 +306,14 @@ export default function App() {
       await load(selected?.id);
     });
   }
+  async function saveNameIfChanged() {
+    if (displayName.trim() && displayName.trim() !== state?.me.displayName) {
+      await api('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName: displayName.trim() }) });
+    }
+  }
   async function createHousehold() {
     await run(async () => {
+      await saveNameIfChanged();
       const result = await api<{ id: string; inviteCode: string }>('/api/households', {
         method: 'POST', body: JSON.stringify({ name: householdName }),
       });
@@ -319,6 +325,7 @@ export default function App() {
   }
   async function joinHousehold() {
     await run(async () => {
+      await saveNameIfChanged();
       const result = await api<{ id: string }>('/api/households/join', {
         method: 'POST', body: JSON.stringify({ inviteCode: joinCode }),
       });
@@ -537,22 +544,19 @@ export default function App() {
         </header>
         {error && <p className="alert">{error}</p>}
         <section className="card">
-          <h2>ユーザー名</h2>
-          <label>ユーザー名
+          <h2>はじめる</h2>
+          <label>あなたの名前
             <input value={displayName} onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="ユーザー名" maxLength={40} />
+              placeholder="例：れいな" maxLength={40} />
           </label>
-          <button onClick={saveDisplayName}>保存</button>
-        </section>
-        <section className="card">
-          <h2>リストを作る</h2>
           <label>リスト名
             <input value={householdName} onChange={(e) => setHouseholdName(e.target.value)} />
           </label>
-          <button className="primary" onClick={createHousehold}>作る</button>
+          <button className="primary" onClick={createHousehold}>リストを作ってはじめる</button>
         </section>
         <section className="card">
           <h2>招待コードで参加する</h2>
+          <p className="muted">家族からコードをもらった人はこちら。名前は上の欄に入れてね。</p>
           <label>招待コード
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               autoCapitalize="characters" />
