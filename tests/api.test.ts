@@ -536,4 +536,13 @@ describe('api', () => {
       .expect(200);
     expect(state.body.selected.items.every((i: any) => i.assigneeId === null)).toBe(true);
   });
+
+  it('exposes a health check and security headers without authentication', async () => {
+    const response = await request(app).get('/healthz').expect(200);
+    expect(response.body).toEqual({ ok: true });
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['x-frame-options']).toBe('DENY');
+    expect(response.headers['content-security-policy']).toContain("default-src 'self'");
+    expect(response.headers['referrer-policy']).toBe('no-referrer');
+  });
 });

@@ -55,18 +55,51 @@ function isConstraintError(error: unknown): boolean {
 export function createApp(db: DatabaseSync) {
   const app = express();
   app.disable('x-powered-by');
+  // Only trust X-Forwarded-For when explicitly deployed behind a known
+  // reverse proxy (for example Railway). Otherwise clients could spoof
+  // their IP address and bypass the rate limits below.
+  if (process.env.TRUST_PROXY === '1') {
+    app.set('trust proxy', 1);
+  }
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "font-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join('; '),
+    );
     next();
   });
   app.use(express.json({ limit: '64kb' }));
+
+  app.get('/healthz', (_req, res) => {
+    try {
+      db.prepare('SELECT 1').get();
+      res.json({ ok: true });
+    } catch {
+      res.status(503).json({ ok: false });
+    }
+  });
 
   // Simple in-memory rate limits. Keyed by IP so creating fresh anonymous
   // sessions does not reset the invite-code guessing budget.
   const joinAttempts = new Map<string, { count: number; resetAt: number }>();
   const sessionAttempts = new Map<string, { count: number; resetAt: number }>();
+  const apiAttempts = new Map<string, { count: number; resetAt: number }>();
 
   function rateLimited(
     map: Map<string, { count: number; resetAt: number }>,
@@ -81,8 +114,26 @@ export function createApp(db: DatabaseSync) {
       return false;
     }
     attempt.count += 1;
+    // Opportunistically drop expired entries so a public deployment does
+    // not accumulate one map entry per visitor forever.
+    if (map.size > 10_000) {
+      for (const [entryKey, entry] of map) {
+        if (entry.resetAt <= now) map.delete(entryKey);
+      }
+    }
     return attempt.count > limit;
   }
+
+  // Generous global API limit: normal household use is far below this,
+  // while scripted abuse is slowed down. Stricter limits below protect
+  // session creation and invite-code guessing.
+  app.use('/api', (req, res, next) => {
+    if (rateLimited(apiAttempts, req.ip ?? 'unknown', 600, 60 * 1000)) {
+      res.status(429).json({ error: 'リクエストが多すぎます。少し待ってください' });
+      return;
+    }
+    next();
+  });
 
   function requireUser(req: AuthedRequest, res: Response, next: NextFunction) {
     const header = req.header('authorization') ?? '';

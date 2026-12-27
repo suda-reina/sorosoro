@@ -609,6 +609,11 @@ export default function App() {
           </label>
           <button onClick={joinHousehold}>参加する</button>
         </section>
+        <p className="muted">
+          <a href="/privacy.html">プライバシーポリシー</a>
+          {' / '}
+          <a href="/terms.html">利用規約</a>
+        </p>
       </main>
     );
   }
@@ -1276,6 +1281,12 @@ export default function App() {
             />
             <button onClick={joinHousehold}>参加</button>
           </div>
+
+          <p className="muted">
+            <a href="/privacy.html">プライバシーポリシー</a>
+            {' / '}
+            <a href="/terms.html">利用規約</a>
+          </p>
 
           <h3 className="section-subtitle">新しい家庭のリスト</h3>
           <div className="inline-form">
