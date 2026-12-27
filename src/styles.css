@@ -725,3 +725,26 @@ select { min-height: 44px; }
   min-height: 44px; background: transparent; color: var(--dim);
   font-size: 13px; text-decoration: underline; padding: 0 4px;
 }
+.sheet-backdrop { padding: 0 12px max(env(safe-area-inset-bottom), 128px); }
+@media (min-width: 640px) {
+  .sheet-backdrop { align-items: center; padding: 24px; }
+  .sheet { max-height: 88dvh; }
+}
+.sheet { box-shadow: none; }
+.sheet-header { padding: 10px 20px 8px; }
+.sheet-handle { height: 14px; }
+.sheet-handle::after { top: 0; }
+.discard-confirm { border-radius: 0; padding: 16px 20px; box-shadow: 0 -8px 24px rgba(0,0,0,0.12); }
+.discard-confirm p { font-weight: 700; margin: 0; }
+.discard-actions { display: flex; gap: 8px; margin-top: 12px; }
+.discard-actions button { flex: 1; min-height: 48px; font-weight: 700; }
+.discard-actions button.danger { background: var(--danger); color: #fff; }
+.sheet-footer { padding: 8px 20px 16px; gap: 12px; }
+.sheet-footer .wide { min-height: 52px; padding: 14px 0; }
+.snooze-note { font-size: 13px; line-height: 1.625; color: var(--dim); margin: 0 0 8px; }
+.alt-button { background: var(--surface-alt); color: var(--text); font-weight: 700; min-height: 48px; }
+.join-code-input { letter-spacing: 0.05em; }
+.settings-sections input { border-radius: 999px; min-height: 48px; padding: 0 16px; }
+.invite-code { padding: 12px 16px; }
+.member-card { padding: 0 8px; }
+.member-card li { padding: 6px; font-size: 14px; }

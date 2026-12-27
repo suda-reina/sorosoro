@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
 
-const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ'];
+const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ', 'ホームセンター', 'ネット'];
 const FAVORITE_CANDIDATES = [
   { name: 'ティッシュ', cycleDays: 14 },
   { name: 'トイレットペーパー', cycleDays: 21 },
@@ -145,7 +145,7 @@ function Sheet({ title, onClose, dirty = false, children, footer }: {
           <div className="discard-confirm" role="alertdialog" aria-label="入力した内容を保存せず閉じる？">
             <p>入力した内容を保存せず閉じる？</p>
             <div className="discard-actions">
-              <button type="button" onClick={() => setConfirmDiscard(false)}>入力を続ける</button>
+              <button type="button" onClick={() => setConfirmDiscard(false)}>続けて入力する</button>
               <button type="button" className="danger" onClick={onClose}>保存せず閉じる</button>
             </div>
           </div>
@@ -997,7 +997,7 @@ export default function App() {
           </label>
           {multiMember && (
             <div className="field">
-              <span className="field-label">担当</span>
+              <span className="field-label">買いに行く担当</span>
               <div className="chip-wrap">
                 <button type="button" aria-pressed={!itemAssigneeId}
                   className={!itemAssigneeId ? 'chip candidate-chip active' : 'chip candidate-chip'}
@@ -1015,7 +1015,7 @@ export default function App() {
           )}
           <label>メモ（任意）
             <input value={itemMemo} onChange={(e) => setItemMemo(e.target.value)}
-              placeholder="例：詰め替え用2個" maxLength={200} />
+              placeholder="例：詰め替え用、2個" maxLength={200} />
           </label>
           <label className="checkbox-label">
             <input type="checkbox" checked={alsoFavorite} onChange={(e) => setAlsoFavorite(e.target.checked)} />
@@ -1108,8 +1108,8 @@ export default function App() {
       )}
 
       {assignItem && (
-        <Sheet title={`${assignItem.name}の担当`} onClose={() => setAssignItem(null)}>
-          <p className="assign-note">担当を選んでね。</p>
+        <Sheet title={`「${assignItem.name}」の担当`} onClose={() => setAssignItem(null)}>
+          <p className="assign-note">誰が買いに行くか選んでね。</p>
           <div className="stack assign-stack">
             {[...selected.members].sort((a, b) => Number(b.id === state.me.id) - Number(a.id === state.me.id))
               .map((member) => (
@@ -1127,7 +1127,7 @@ export default function App() {
         </Sheet>
       )}
       {assignStore && (
-        <Sheet title={`${assignStore.label}の担当`} onClose={() => setAssignStore(null)}>
+        <Sheet title={`${assignStore.label}の担当をまとめて割り振る`} onClose={() => setAssignStore(null)}>
           <p className="assign-note">担当を選んでね。</p>
           <div className="stack assign-stack">
             {selected.members.map((member) => (
@@ -1235,7 +1235,7 @@ export default function App() {
       {snoozeTarget && (
         <Sheet title={`「${snoozeTarget.name}」をあとで出す`} onClose={() => setSnoozeTarget(null)}
           footer={<button type="button" className="primary wide snooze-submit" onClick={() => snoozeFavorite(snoozeDays)}>
-            {snoozeDays}日後（{formatDate(new Date(Date.now() + snoozeDays * 86400000).toISOString())}）にまた出す
+            {snoozeDays}日後（{formatDate(new Date(Date.now() + snoozeDays * 86400000).toISOString())}（{'日月火水木金土'[new Date(Date.now() + snoozeDays * 86400000).getDay()]}））にまた出す
           </button>}>
           <button type="button" className="skip-card" onClick={skipFavorite}>
             <span>スキップ （次回{snoozeTarget.prediction?.cycleDays ?? snoozeTarget.cycleDays ?? 14}日後）</span>
@@ -1243,6 +1243,7 @@ export default function App() {
           </button>
           <div className="field">
             <span className="field-label">○日後にまた出す</span>
+            <p className="snooze-note">まだ少しあるけど、指定した日にまた知らせるよ。スキップより短く先送りしたいときはこちら。</p>
             <div className="cycle-row">
               <DaysStepper label="何日後にまた出すか" value={snoozeDays} onChange={setSnoozeDays} />
               <span className="muted">日後</span>
@@ -1370,7 +1371,7 @@ export default function App() {
             <section>
               <h3 className="settings-heading">ユーザー名</h3>
               {!state.me.displayName || state.me.displayName === 'メンバー' ? (
-                <p className="muted">ユーザー名はまだ設定されてないよ。</p>
+                <p className="muted">未設定だと「名前未設定」と出るよ。</p>
               ) : null}
               <div className="inline-form">
                 <input value={displayName} placeholder="ユーザー名" maxLength={40} aria-label="ユーザー名"
@@ -1417,24 +1418,24 @@ export default function App() {
                       { method: 'POST', body: JSON.stringify({}) });
                     setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${selected.id}`, result.inviteCode);
                   });
-                }}>{inviteRegenArmed ? '本当に作り直す？古いコードは使えなくなるよ' : 'コードを作り直す'}</button>
+                }}>{inviteRegenArmed ? '古いコードは使えなくなるよ。本当に作り直す？' : 'コードを作り直す'}</button>
               )}
             </section>
 
             <section>
               <h3 className="settings-heading">別のリスト</h3>
-              <label>招待コードで参加
+              <label>別のリストに参加
                 <span className="inline-form">
-                  <input value={joinCode} placeholder="招待コード" autoCapitalize="characters"
+                  <input value={joinCode} placeholder="招待コード" autoCapitalize="characters" className="join-code-input"
                     aria-label="招待コード" onChange={(e) => setJoinCode(e.target.value.toUpperCase())} />
-                  <button type="button" className="primary save-button" disabled={!joinCode.trim()} onClick={joinHousehold}>参加</button>
+                  <button type="button" className="save-button alt-button" disabled={!joinCode.trim()} onClick={joinHousehold}>参加</button>
                 </span>
               </label>
-              <label>新しいリスト
+              <label>新しいリストを作る
                 <span className="inline-form">
-                  <input value={householdName} aria-label="新しいリスト名"
+                  <input value={householdName} aria-label="新しいリスト名" placeholder="例：実家のリスト"
                     onChange={(e) => setHouseholdName(e.target.value)} />
-                  <button type="button" className="primary save-button" disabled={!householdName.trim()} onClick={createHousehold}>作る</button>
+                  <button type="button" className="save-button alt-button" disabled={!householdName.trim()} onClick={createHousehold}>作る</button>
                 </span>
               </label>
             </section>
@@ -1450,7 +1451,7 @@ export default function App() {
                       await load(null);
                     });
                   } else setHouseholdActionArmed('delete');
-                }}><Trash2 size={16} aria-hidden />{householdActionArmed === 'delete' ? '本当にリストを削除する' : 'リストを削除'}</button>
+                }}><Trash2 size={16} aria-hidden />{householdActionArmed === 'delete' ? '本当に削除する（全部消えるよ）' : 'このリストを削除する'}</button>
               ) : (
                 <button type="button" className={householdActionArmed === 'leave' ? 'danger wide armed' : 'danger wide'} onClick={() => {
                   if (householdActionArmed === 'leave') {
@@ -1461,7 +1462,7 @@ export default function App() {
                       await load(null);
                     });
                   } else setHouseholdActionArmed('leave');
-                }}>{householdActionArmed === 'leave' ? '本当に退出する' : '退出する'}</button>
+                }}>{householdActionArmed === 'leave' ? '本当に抜ける' : 'このリストから抜ける'}</button>
               )}
               <p className="muted">
                 <a href="/privacy.html">プライバシーポリシー</a>{' / '}
