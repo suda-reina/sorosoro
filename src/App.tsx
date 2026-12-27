@@ -261,6 +261,7 @@ export default function App() {
   const [householdActionArmed, setHouseholdActionArmed] = useState('');
   const [editingListName, setEditingListName] = useState(false);
   const [inviteRegenArmed, setInviteRegenArmed] = useState(false);
+  const [memberRemoveArmed, setMemberRemoveArmed] = useState('');
   const [undoItemId, setUndoItemId] = useState<string | null>(null);
   const [buyingIds, setBuyingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
@@ -2201,7 +2202,7 @@ export default function App() {
       )}
 
       {showHouseholds && (
-        <Sheet title="リストと設定" onClose={() => setShowHouseholds(false)}>
+        <Sheet title="リストと設定" onClose={() => { setShowHouseholds(false); setMemberRemoveArmed(''); }}>
           <div className="settings-sections">
             <section>
               <h3 className="settings-heading">リスト</h3>
@@ -2258,6 +2259,24 @@ export default function App() {
                   <li key={member.id}>
                     <span>{member.displayName}{member.id === state.me.id ? '（自分）' : ''}</span>
                     {member.role === 'owner' && <span className="member-role">作った人</span>}
+                    {selected.role === 'owner' && member.id !== state.me.id && (
+                      <button type="button"
+                        className={memberRemoveArmed === member.id ? 'member-remove armed' : 'member-remove'}
+                        aria-label={`${member.displayName}を外す`}
+                        onClick={() => {
+                          if (memberRemoveArmed !== member.id) {
+                            setMemberRemoveArmed(member.id);
+                            return;
+                          }
+                          setMemberRemoveArmed('');
+                          void run(async () => {
+                            await api(`/api/households/${selected.id}/members/${member.id}`,
+                              { method: 'DELETE' });
+                            await load(selected.id);
+                            setNotice(`${member.displayName}を外しました`);
+                          });
+                        }}>{memberRemoveArmed === member.id ? '本当に外す' : '外す'}</button>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -765,3 +765,11 @@ select { min-height: 44px; }
 .empty-card .chip { background: var(--surface-alt); }
 
 .assignee-button.other { background: var(--accent-soft); color: var(--accent); }
+
+.member-remove {
+  margin-left: auto; min-height: 44px; padding: 0 14px; border-radius: 999px;
+  background: var(--surface-alt); color: var(--danger);
+  font-size: 13px; font-weight: 700; white-space: nowrap;
+}
+.member-remove.armed { background: var(--danger); color: var(--on-danger); }
+.member-card li > span:first-child { min-width: 0; overflow-wrap: anywhere; }

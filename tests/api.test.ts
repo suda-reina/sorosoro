@@ -536,6 +536,70 @@ describe('api', () => {
     expect(state.body.selected.items.every((i: any) => i.assigneeId === null)).toBe(true);
   });
 
+  it('only the owner can remove members or regenerate the invite code', async () => {
+    const alice = await createUserWithId(app, 'Alice');
+    const bob = await createUserWithId(app, 'Bob');
+    const carol = await createUserWithId(app, 'Carol');
+    const created = await request(app)
+      .post('/api/households')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ name: 'うち' })
+      .expect(201);
+    const householdId = created.body.id as string;
+    for (const user of [bob, carol]) {
+      await request(app)
+        .post('/api/households/join')
+        .set('Authorization', `Bearer ${user.token}`)
+        .send({ inviteCode: created.body.inviteCode })
+        .expect(200);
+    }
+
+    // A non-owner member cannot remove anyone, not even themselves this way.
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${carol.userId}`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(403);
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${bob.userId}`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(403);
+    // A non-owner cannot regenerate the invite code either.
+    await request(app)
+      .post(`/api/households/${householdId}/regenerate-invite`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({})
+      .expect(403);
+    // The owner cannot remove themselves.
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${alice.userId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(400);
+    // Removing someone who is not a member is a 404.
+    const dave = await createUserWithId(app, 'Dave');
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${dave.userId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(404);
+
+    // Owner removes Bob: the household disappears from Bob's state.
+    await request(app)
+      .delete(`/api/households/${householdId}/members/${bob.userId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    const bobState = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(200);
+    expect(bobState.body.selected).toBeNull();
+    expect(bobState.body.households).toHaveLength(0);
+    const aliceState = await request(app)
+      .get(`/api/state?householdId=${householdId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(aliceState.body.selected.members.map((m: any) => m.id).sort())
+      .toEqual([alice.userId, carol.userId].sort());
+  });
+
   it('snoozes, skips, renames stores, edits items and clears history', async () => {
     const alice = await createUser(app, 'Alice');
     const created = await request(app).post('/api/households')
