@@ -4,7 +4,7 @@ import {
 } from 'react';
 import {
   BellRing, Check, History, House, ListChecks, MessageSquarePlus, Minus, Pencil,
-  Plus, Repeat2, Settings, Store as StoreIcon, Trash2, UserRound, X,
+  LayoutGrid, Plus, RotateCcw, Settings, Store as StoreIcon, Trash2, UserRound, X,
 } from 'lucide-react';
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
 
@@ -55,7 +55,7 @@ function SwipeRow({ children, onDelete, onEdit, deleteLabel, editLabel }: {
   const startX = useRef<number | null>(null);
   const startOffset = useRef(0);
   const moved = useRef(false);
-  const REVEAL = 76;
+  const REVEAL = 88;
   const settle = (value: number) => {
     const next = value < -REVEAL / 2 ? -1 : value > REVEAL / 2 ? 1 : 0;
     setOpen(next as 0 | 1 | -1);
@@ -198,7 +198,6 @@ export default function App() {
   const [buyingIds, setBuyingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllChips, setShowAllChips] = useState(false);
-  const [showAllSoon, setShowAllSoon] = useState(false);
   const undoTimer = useRef<number | null>(null);
   const autoCreating = useRef(false);
   const [hintCount] = useState(() => {
@@ -250,7 +249,7 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(''), 4000);
+    const timer = window.setTimeout(() => setNotice(''), 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -624,33 +623,31 @@ export default function App() {
     <main className="shell app-shell">
       <header className="topbar">
         <button className="household-button" onClick={() => setShowHouseholds(true)} aria-haspopup="dialog">
-          <House size={16} aria-hidden />
+          <House size={14} aria-hidden />
           <span className="household-name">{selected.name}</span>
-          <Settings size={16} aria-hidden />
+          <Settings size={14} aria-hidden />
         </button>
-        <span className="app-title">そろそろ</span>
+        <span className="app-title">{tab === 'list' ? `買うもの ${selected.items.length}点` : tab === 'favorites' ? 'いつも買うもの' : '履歴'}</span>
       </header>
       {error && <p className="alert">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
 
       <div className="tab-panel">
         {tab === 'list' && (
           <section aria-label="店ごとの買い物リスト">
-            <h2 className="section-title">買うもの {selected.items.length}点</h2>
             {soonFavorites.length > 0 && (
               <div className="soon" aria-label="そろそろ">
-                <h3 className="soon-heading"><BellRing size={18} aria-hidden />そろそろ</h3>
+                <h3 className="soon-heading"><BellRing size={16} aria-hidden />そろそろ</h3>
                 {!soonExplained && (
                   <p className="soon-explain">
                     なくなりそうなものだよ。タップでリストに入る。
-                    <button type="button" className="text-button" onClick={() => {
+                    <button type="button" className="soon-explain-close" aria-label="説明を閉じる" onClick={() => {
                       localStorage.setItem('sorosoro:soonExplained', '1');
                       setSoonExplained(true);
-                    }}>わかった</button>
+                    }}><X size={16} aria-hidden /></button>
                   </p>
                 )}
                 <div className="stack">
-                  {(showAllSoon ? soonFavorites : soonFavorites.slice(0, 3)).map((favorite) => (
+                  {soonFavorites.slice(0, 3).map((favorite) => (
                     <div key={favorite.id} className="soon-row">
                       <button type="button" className="soon-main" onClick={() => addFavoriteToList(favorite)}>
                         <span className="soon-plus" aria-hidden><Plus size={16} /></span>
@@ -660,8 +657,8 @@ export default function App() {
                         onClick={() => { setSnoozeDays(3); setSnoozeTarget(favorite); }}>あとで</button>
                     </div>
                   ))}
-                  {!showAllSoon && soonFavorites.length > 3 && (
-                    <button type="button" className="text-button" onClick={() => setShowAllSoon(true)}>
+                  {soonFavorites.length > 3 && (
+                    <button type="button" className="soon-more" onClick={() => setTab('favorites')}>
                       ほか{soonFavorites.length - 3}件
                     </button>
                   )}
@@ -669,6 +666,13 @@ export default function App() {
               </div>
             )}
 
+            {selected.items.length >= 9 && (
+              <label className="search-field">
+                <span className="sr-only">品名・メモで検索</span>
+                <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="品名・メモで検索" type="search" />
+              </label>
+            )}
             <div className="chips-row">
               <button type="button" className="chip store-manage" onClick={() => setShowStores(true)}
                 aria-label="店を管理"><Settings size={14} aria-hidden />店</button>
@@ -688,22 +692,17 @@ export default function App() {
                     </span>
                   </button>
                 ))}
-                {multiMember && (
+              </div>
+              </div>
+              {multiMember && (
+                <span className="self-chip-wrap">
                   <button type="button" aria-pressed={selfOnly}
                     className={selfOnly ? 'chip self-chip active' : 'chip self-chip'}
                     onClick={() => setSelfOnly(!selfOnly)}>{myName}</button>
-                )}
-              </div>
-              </div>
+                </span>
+              )}
             </div>
             {showHint && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
-            {selected.items.length >= 9 && (
-              <label className="search-field">
-                <span className="sr-only">品名・メモで検索</span>
-                <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="品名・メモで検索" type="search" />
-              </label>
-            )}
             {visibleItems.length === 0 ? (
               <p className="empty">{searchQuery ? '見つかりませんでした' : '買うものはありません。下のボタンから追加してね'}</p>
             ) : groupedItems.map((group) => (
@@ -711,7 +710,6 @@ export default function App() {
                 <h3 className="store-heading">
                   {group.label}
                   <span className="store-heading-actions">
-                    {group.items.length}点
                     {multiMember && (
                       <button type="button" className="assign-store-button" aria-label={`${group.label}の担当をまとめて割り振る`}
                         onClick={() => setAssignStore({ id: group.storeId, label: group.label })}><UserRound size={18} aria-hidden /></button>
@@ -757,7 +755,6 @@ export default function App() {
 
         {tab === 'favorites' && (
           <section aria-label="いつも買うもの">
-            <h2 className="section-title">いつも買うもの</h2>
             {soonFavorites.length > 0 && <p className="soon-count">そろそろ {soonFavorites.length}件</p>}
             {showHint && <p className="hint">タップでリストへ・右スワイプで編集・左スワイプで削除</p>}
             {selected.favorites.length === 0 ? (
@@ -817,7 +814,6 @@ export default function App() {
 
         {tab === 'history' && (
           <section aria-label="履歴">
-            <h2 className="section-title">履歴</h2>
             <p className="muted section-note">全{selected.recentBought.length}件</p>
             {showHint && <p className="hint">右スワイプで編集・左スワイプで削除</p>}
             {selected.recentBought.length === 0 ? (
@@ -883,10 +879,10 @@ export default function App() {
         </button>
         <button type="button" className={tab === 'favorites' ? 'tab active' : 'tab'}
           aria-current={tab === 'favorites' ? 'page' : undefined} onClick={() => setTab('favorites')}>
-          <span className="tab-icon"><Repeat2 size={22} aria-hidden />
+          <span className="tab-icon"><LayoutGrid size={22} aria-hidden />
             {soonFavorites.length > 0 && <span className="badge badge-soon">{soonFavorites.length}</span>}
           </span>
-          <span className="tab-label">いつも買うもの</span>
+          <span className="tab-label tab-label-fav">いつも買うもの</span>
         </button>
         <button type="button" className={tab === 'history' ? 'tab active' : 'tab'}
           aria-current={tab === 'history' ? 'page' : undefined} onClick={() => setTab('history')}>
@@ -1348,10 +1344,13 @@ export default function App() {
         </Sheet>
       )}
 
+      {notice && !undoItemId && (
+        <div className={tab !== 'history' ? 'toast toast-with-action' : 'toast toast-no-action'} role="status">{notice}</div>
+      )}
       {undoItemId && (
-        <div className="toast" role="status">
+        <div className={tab !== 'history' ? 'toast toast-with-action' : 'toast toast-no-action'} role="status">
           買ったことにしたよ
-          <button type="button" onClick={() => restoreItem(undoItemId)}>戻す</button>
+          <button type="button" onClick={() => restoreItem(undoItemId)}><RotateCcw size={14} aria-hidden />戻す</button>
         </div>
       )}
     </main>
