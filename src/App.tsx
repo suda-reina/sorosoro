@@ -545,9 +545,9 @@ export default function App() {
         {error && <p className="alert">{error}</p>}
         <section className="card">
           <h2>はじめる</h2>
-          <label>あなたの名前
+          <label>ユーザー名
             <input value={displayName} onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="例：れいな" maxLength={40} />
+              placeholder="ユーザー名" maxLength={40} />
           </label>
           <label>リスト名
             <input value={householdName} onChange={(e) => setHouseholdName(e.target.value)} />
@@ -556,7 +556,7 @@ export default function App() {
         </section>
         <section className="card">
           <h2>招待コードで参加する</h2>
-          <p className="muted">家族からコードをもらった人はこちら。名前は上の欄に入れてね。</p>
+          <p className="muted">家族からコードをもらった人はこちら。ユーザー名は上の欄に入れてね。</p>
           <label>招待コード
             <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               autoCapitalize="characters" />
@@ -573,7 +573,7 @@ export default function App() {
 
   const storeName = (storeId: string | null) =>
     selected.stores.find((store) => store.id === storeId)?.name ?? '店未定';
-  const myName = state.me.displayName || '名前未設定';
+  const myName = state.me.displayName || 'ユーザー名未設定';
   const showHint = hintCount < 3;
   const editingFavorite = favoriteDraft?.id
     ? selected.favorites.find((f) => f.id === favoriteDraft.id) : undefined;
@@ -1218,13 +1218,13 @@ export default function App() {
                   method: 'PATCH', body: JSON.stringify({ name: renameHousehold.trim() }),
                 });
                 await load(selected.id);
-              })}>名前を保存</button>
+              })}>ユーザー名を保存</button>
             </div>
           )}
 
           <h3 className="section-subtitle">ユーザー名</h3>
           <div className="inline-form">
-            <input value={displayName} placeholder="名前未設定" maxLength={40} aria-label="ユーザー名"
+            <input value={displayName} placeholder="ユーザー名未設定" maxLength={40} aria-label="ユーザー名"
               onChange={(e) => setDisplayName(e.target.value)} />
             <button type="button" onClick={saveDisplayName}>保存</button>
           </div>
