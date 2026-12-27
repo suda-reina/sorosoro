@@ -1518,7 +1518,7 @@ export default function App() {
             {showHint && visibleItems.length > 0 && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
             {visibleItems.length === 0 ? (
               <div className="empty-card">
-                <p>{searchQuery ? '見つかりませんでした' : '今買うものはないよ。下のボタンから追加してね'}</p>
+                <p>{searchQuery ? '見つかりませんでした' : <>今買うものはないよ。<br />下のボタンから追加してね</>}</p>
               </div>
             ) : groupedItems.map((group) => (
               <div key={group.key} className="store-group">
@@ -1581,7 +1581,7 @@ export default function App() {
               </div>
             )}
             {selected.favorites.length === 0 ? (
-              <p className="empty-card fav-empty">よく買うものを登録しておくと、「＋リストへ」でリストに入れられるよ。何回か買うと、その間隔から買う時期を教えてくれるよ。登録は画面下の「＋ いつも買うものを登録」から</p>
+              <p className="empty-card fav-empty">よく買うものを登録しておくと、「＋リストへ」でリストに入れられるよ。<br />何回か買うと、その間隔から買う時期を教えてくれるよ。<br />登録は画面下の「＋ いつも買うものを登録」から</p>
             ) : (
               <ul className="row-list group-card fav-card">
                 {sortedFavorites.map((favorite) => {
@@ -1639,7 +1639,7 @@ export default function App() {
               )}
             </div>
             {selected.recentBought.length === 0 ? (
-              <p className="empty-card history-empty">まだ買ったものはないよ。リストの品物を買ったことにすると、ここに残るよ。</p>
+              <p className="empty-card history-empty">まだ買ったものはないよ。<br />リストの品物を買ったことにすると、ここに残るよ。</p>
             ) : (
               <>
                 {historyGroupsLabeled.map((group) => (
