@@ -4,21 +4,24 @@ import {
 } from 'react';
 import {
   BellRing, Check, History, House, ListChecks, MessageSquarePlus, Minus, Pencil,
-  LayoutGrid, Plus, RotateCcw, Settings, Store as StoreIcon, Trash2, UserRound, X,
+  LayoutGrid, Plus, RotateCcw, Search, Settings, Store as StoreIcon, Trash2, UserRound, X, ChevronDown, Copy, Users,
 } from 'lucide-react';
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
 
 const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ'];
 const FAVORITE_CANDIDATES = [
-  { name: 'ティッシュペーパー', cycleDays: 14 },
+  { name: 'ティッシュ', cycleDays: 14 },
   { name: 'トイレットペーパー', cycleDays: 21 },
-  { name: '歯磨き粉', cycleDays: 45 },
   { name: 'ゴミ袋', cycleDays: 30 },
-  { name: '洗剤', cycleDays: 30 },
-  { name: 'シャンプー', cycleDays: 30 },
-  { name: '牛乳', cycleDays: 4 },
+  { name: '洗剤', cycleDays: 45 },
+  { name: 'シャンプー', cycleDays: 45 },
+  { name: '歯磨き粉', cycleDays: 45 },
+  { name: 'ハンドソープ', cycleDays: 30 },
+  { name: 'スポンジ', cycleDays: 21 },
+  { name: '牛乳', cycleDays: 5 },
   { name: '卵', cycleDays: 7 },
   { name: '米', cycleDays: 30 },
+  { name: '電池', cycleDays: 90 },
 ];
 
 type Tab = 'list' | 'favorites' | 'history';
@@ -39,6 +42,17 @@ function soonText(daysLeft: number): string {
 function formatDate(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : `${d.getMonth() + 1}/${d.getDate()}`;
+}
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '日付不明';
+  const now = new Date();
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(now) - start(d)) / 86400000);
+  const base = `${d.getMonth() + 1}月${d.getDate()}日（${'日月火水木金土'[d.getDay()]}）`;
+  if (diff === 0) return `今日 ${base}`;
+  if (diff === 1) return `昨日 ${base}`;
+  return d.getFullYear() === now.getFullYear() ? base : `${d.getFullYear()}年${base}`;
 }
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -123,7 +137,7 @@ function Sheet({ title, onClose, dirty = false, children, footer }: {
           onPointerCancel={() => { startY.current = null; setDragY(0); }} />
         <div className="sheet-header">
           <h2>{title}</h2>
-          <button type="button" className="icon-button" onClick={requestClose} aria-label="閉じる"><X size={20} aria-hidden /></button>
+          <button type="button" className="sheet-close" onClick={requestClose} aria-label="閉じる"><X size={18} aria-hidden /></button>
         </div>
         <div className="sheet-body">{children}</div>
         {footer && <div className="sheet-footer">{footer}</div>}
@@ -163,7 +177,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<Tab>('list');
-  const [selectedStoreId, setSelectedStoreId] = useState<string | 'all'>('all');
+  const [selectedStoreId, setSelectedStoreId] = useState<string>('all');
   const [selfOnly, setSelfOnly] = useState(false);
   const [showHouseholds, setShowHouseholds] = useState(false);
   const [showStores, setShowStores] = useState(false);
@@ -194,10 +208,13 @@ export default function App() {
   const [storeDeleteArmed, setStoreDeleteArmed] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [householdActionArmed, setHouseholdActionArmed] = useState('');
+  const [editingListName, setEditingListName] = useState(false);
+  const [inviteRegenArmed, setInviteRegenArmed] = useState(false);
   const [undoItemId, setUndoItemId] = useState<string | null>(null);
   const [buyingIds, setBuyingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllChips, setShowAllChips] = useState(false);
+  const [historyVisible, setHistoryVisible] = useState(20);
   const undoTimer = useRef<number | null>(null);
   const autoCreating = useRef(false);
   const [hintCount] = useState(() => {
@@ -294,7 +311,8 @@ export default function App() {
     if (!selected) return [];
     let items = selectedStoreId === 'all'
       ? selected.items
-      : selected.items.filter((item) => item.storeId === selectedStoreId);
+      : selected.items.filter((item) => selectedStoreId === 'undecided'
+        ? item.storeId === null : item.storeId === selectedStoreId);
     if (selfOnly && state) items = items.filter((item) => item.assigneeId === state.me.id);
     const query = normalize(searchQuery);
     if (query) items = items.filter((item) =>
@@ -611,13 +629,14 @@ export default function App() {
   const showHint = hintCount < 3;
   const editingFavorite = favoriteDraft?.id
     ? selected.favorites.find((f) => f.id === favoriteDraft.id) : undefined;
-  const historyGroups = selected.recentBought.reduce<Array<{ date: string; items: HistoryItem[] }>>(
+  const historyGroups = selected.recentBought.slice(0, historyVisible).reduce<Array<{ date: string; items: HistoryItem[] }>>(
     (groups, item) => {
       const date = formatDate(item.boughtAt);
       const group = groups.find((g) => g.date === date);
       if (group) group.items.push(item); else groups.push({ date, items: [item] });
       return groups;
     }, []);
+  const historyGroupsLabeled = historyGroups.map((g) => ({ ...g, label: dayLabel(g.items[0].boughtAt) }));
 
   return (
     <main className="shell app-shell">
@@ -627,7 +646,7 @@ export default function App() {
           <span className="household-name">{selected.name}</span>
           <Settings size={14} aria-hidden />
         </button>
-        <span className="app-title">{tab === 'list' ? `買うもの ${selected.items.length}点` : tab === 'favorites' ? 'いつも買うもの' : '履歴'}</span>
+        <span className="app-title">{tab === 'list' ? (selected.items.length === 0 ? '買うものは今ないよ' : `買うもの ${selected.items.length}点`) : tab === 'favorites' ? 'いつも買うもの' : '履歴'}</span>
       </header>
       {error && <p className="alert">{error}</p>}
 
@@ -650,7 +669,7 @@ export default function App() {
                   {soonFavorites.slice(0, 3).map((favorite) => (
                     <div key={favorite.id} className="soon-row">
                       <button type="button" className="soon-main" onClick={() => addFavoriteToList(favorite)}>
-                        <span className="soon-plus" aria-hidden><Plus size={16} /></span>
+                        <span className="soon-plus" aria-hidden><Plus size={17} strokeWidth={3} /></span>
                         <span><span className="row-title">{favorite.name}</span><small>{soonText(favorite.prediction!.daysLeft)}</small></span>
                       </button>
                       <button type="button" className="later-button"
@@ -667,11 +686,15 @@ export default function App() {
             )}
 
             {selected.items.length >= 9 && (
-              <label className="search-field">
-                <span className="sr-only">品名・メモで検索</span>
+              <div className="search-field">
+                <Search size={16} aria-hidden />
                 <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="品名・メモで検索" type="search" />
-              </label>
+                  placeholder="品名・メモで検索" type="search" aria-label="品名・メモで検索" />
+                {searchQuery && (
+                  <button type="button" className="search-clear" aria-label="検索をクリア"
+                    onClick={() => setSearchQuery('')}><X size={16} aria-hidden /></button>
+                )}
+              </div>
             )}
             <div className="chips-row">
               <button type="button" className="chip store-manage" onClick={() => setShowStores(true)}
@@ -692,19 +715,43 @@ export default function App() {
                     </span>
                   </button>
                 ))}
+                {selected.items.some((item) => item.storeId === null) && (
+                  <button type="button" aria-pressed={selectedStoreId === 'undecided'}
+                    className={selectedStoreId === 'undecided' ? 'chip active' : 'chip'}
+                    onClick={() => setSelectedStoreId('undecided')}>
+                    店未定 <span className="chip-count">
+                      {selected.items.filter((item) => item.storeId === null).length}
+                    </span>
+                  </button>
+                )}
               </div>
               </div>
               {multiMember && (
                 <span className="self-chip-wrap">
                   <button type="button" aria-pressed={selfOnly}
                     className={selfOnly ? 'chip self-chip active' : 'chip self-chip'}
-                    onClick={() => setSelfOnly(!selfOnly)}>{myName}</button>
+                    onClick={() => setSelfOnly(!selfOnly)}><UserRound size={13} aria-hidden />{myName}</button>
                 </span>
               )}
             </div>
             {showHint && <p className="hint">タップで買ったことに・右スワイプで編集・左スワイプで削除</p>}
             {visibleItems.length === 0 ? (
-              <p className="empty">{searchQuery ? '見つかりませんでした' : '買うものはありません。下のボタンから追加してね'}</p>
+              <div className="empty-card">
+                <p>{searchQuery ? '見つかりませんでした' : '買うものは今ないよ。下のボタンから追加してね'}</p>
+                {!searchQuery && selected.stores.length === 0 && (
+                  <div className="chip-wrap">
+                    {STORE_CANDIDATES.map((name) => (
+                      <button key={name} type="button" className="chip"
+                        onClick={() => run(async () => {
+                          await api(`/api/households/${selected.id}/stores`, {
+                            method: 'POST', body: JSON.stringify({ name }),
+                          });
+                          await load(selected.id);
+                        })}><Plus size={14} aria-hidden />{name}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : groupedItems.map((group) => (
               <div key={group.key} className="store-group">
                 <h3 className="store-heading">
@@ -725,7 +772,7 @@ export default function App() {
                         <div className={buyingIds.has(item.id) ? 'row buying' : 'row'}>
                           <button type="button" className="row-main-button" onClick={() => buyItem(item)}
                             aria-label={`${item.name}を買ったことにする`}>
-                            <span className="check" aria-hidden>{buyingIds.has(item.id) && <Check size={16} strokeWidth={3} />}</span>
+                            <span className="check" aria-hidden>{buyingIds.has(item.id) && <Check size={14} strokeWidth={3.25} />}</span>
                             <span className="row-text">
                               <span className="row-title">{item.name}</span>
                               {item.memo && <span className="memo-line">{item.memo}</span>}
@@ -754,52 +801,55 @@ export default function App() {
         )}
 
         {tab === 'favorites' && (
-          <section aria-label="いつも買うもの">
-            {soonFavorites.length > 0 && <p className="soon-count">そろそろ {soonFavorites.length}件</p>}
-            {showHint && <p className="hint">タップでリストへ・右スワイプで編集・左スワイプで削除</p>}
+          <section aria-label="いつも買うもの" className="fav-section">
+            {(soonFavorites.length > 0 || (showHint && selected.favorites.length > 0)) && (
+              <div className="tab-head-row">
+                {soonFavorites.length > 0 ? (
+                  <p className="soon-count"><BellRing size={16} aria-hidden />そろそろ {soonFavorites.length}件</p>
+                ) : <span />}
+                {showHint && selected.favorites.length > 0 && (
+                  <p className="hint">タップでリストへ・右スワイプで編集・左スワイプで削除</p>
+                )}
+              </div>
+            )}
             {selected.favorites.length === 0 ? (
-              <p className="empty">まだ登録がありません</p>
+              <p className="empty-card fav-empty">よく買うものを登録しておくと、「＋リストへ」でリストに入れられるよ。何回か買うと、実際に買った間隔からなくなりそうな時期を教えてくれるよ。登録は画面下の「＋ いつも買うものを登録」からだよ。</p>
             ) : (
-              <ul className="row-list group-card">
+              <ul className="row-list group-card fav-card">
                 {sortedFavorites.map((favorite) => {
                   const listed = isListed(favorite);
                   const prediction = favorite.prediction;
+                  const due = Boolean(prediction?.soon && !listed);
+                  const statusNote = prediction?.snoozeUntil ? 'あとで中'
+                    : prediction?.skippedDueAt ? 'スキップ中' : '';
                   return (
                     <li key={favorite.id}>
                       <SwipeRow deleteLabel={`${favorite.name}を削除`} editLabel={`${favorite.name}を編集`}
                         onDelete={() => deleteFavorite(favorite.id)}
                         onEdit={() => openFavoriteDraft(favorite)}>
-                        <div className={listed ? 'row listed' : 'row'}>
-                          <button type="button" className="row-main-button" disabled={listed}
+                        <div className="row fav-row">
+                          {due && <span className="soon-dot" aria-hidden />}
+                          <button type="button" className={due ? 'fav-main due' : 'fav-main'}
                             onClick={() => addFavoriteToList(favorite)}
-                            aria-label={`${favorite.name}をリストに入れる`}>
-                            <span className="row-text">
-                              <span className="row-title">
-                                {prediction?.soon && <span className="soon-dot" aria-hidden />}
-                                {favorite.name}
+                            aria-label={listed ? `${favorite.name}はもうリストに入ってるよ` : `${favorite.name}をタップしてリストに追加`}>
+                            <span className={listed ? 'fav-name listed-name' : 'fav-name'}>{favorite.name}</span>
+                            {prediction && (
+                              <span className={due ? 'fav-days due' : listed ? 'fav-days listed-name' : 'fav-days'}>
+                                {due ? soonText(prediction.daysLeft) : daysText(prediction.daysLeft)}
+                                {statusNote && <span className="fav-status">・{statusNote}</span>}
                               </span>
-                              {prediction?.snoozeUntil && (
-                                <span className="memo-line">{formatDate(prediction.snoozeUntil)}まであとで中</span>
-                              )}
-                              {prediction?.skippedDueAt && (
-                                <span className="memo-line">{daysText(prediction.daysLeft)}・スキップ中</span>
-                              )}
-                            </span>
+                            )}
                           </button>
-                          {prediction && !prediction.snoozeUntil && !prediction.skippedDueAt && (
-                            <span className={prediction.soon ? 'days-left soon-days' : 'days-left'}>
-                              {daysText(prediction.daysLeft)}
-                            </span>
-                          )}
-                          {prediction?.soon && !listed && (
-                            <button type="button" className="later-button"
+                          {due && (
+                            <button type="button" className="later-button" aria-label={`${favorite.name}をあとで出す`}
                               onClick={() => { setSnoozeDays(3); setSnoozeTarget(favorite); }}>あとで</button>
                           )}
                           {listed ? (
-                            <span className="listed-label"><Check size={14} aria-hidden />リスト入り</span>
+                            <span className="listed-label"><Check size={13} aria-hidden />リスト入り</span>
                           ) : (
-                            <button type="button" className="small primary" onClick={() => addFavoriteToList(favorite)}>
-                              <Plus size={15} aria-hidden />リストへ
+                            <button type="button" className="fav-add" aria-label={`${favorite.name}をリストに追加`}
+                              onClick={() => addFavoriteToList(favorite)}>
+                              <Plus size={14} strokeWidth={2.75} aria-hidden />リストへ
                             </button>
                           )}
                         </div>
@@ -814,34 +864,41 @@ export default function App() {
 
         {tab === 'history' && (
           <section aria-label="履歴">
-            <p className="muted section-note">全{selected.recentBought.length}件</p>
-            {showHint && <p className="hint">右スワイプで編集・左スワイプで削除</p>}
+            <div className="tab-head-row">
+              <p className="history-total">全{selected.recentBought.length}件</p>
+              {showHint && selected.recentBought.length > 0 && (
+                <p className="hint">左スワイプで削除・右スワイプで編集</p>
+              )}
+            </div>
             {selected.recentBought.length === 0 ? (
-              <p className="empty">まだ履歴がありません</p>
+              <p className="empty-card history-empty">まだ買ったものはないよ。リストの品物をタップして買ったことにすると、ここに残るよ。</p>
             ) : (
               <>
-                {historyGroups.map((group) => (
-                  <div key={group.date} className="store-group">
-                    <h3 className="store-heading">{group.date}</h3>
-                    <ul className="row-list group-card">
+                {historyGroupsLabeled.map((group) => (
+                  <div key={group.date} className="history-group">
+                    <h2 className="history-date">{group.label}</h2>
+                    <ul className="row-list group-card history-card">
                       {group.items.map((item) => (
                         <li key={item.id}>
                           <SwipeRow deleteLabel={`${item.name}の履歴を削除`} editLabel={`${item.name}を編集`}
                             onDelete={() => deleteItem(item.id)}
                             onEdit={() => { setAlsoFavorite(false); setItemDeleteArmed(false); setEditingHistory(item); }}>
-                            <div className="row">
-                              <span className="row-text flex-main">
-                                <span className="row-title">{item.name}</span>
-                                <span className="memo-line">
-                                  {formatTime(item.boughtAt)}
-                                  {item.storeName ? ` ・ ${item.storeName}` : ''}
-                                  {item.boughtByName ? ` ・ ${item.boughtByName}` : ''}
-                                  {item.memo ? ` ・ ${item.memo}` : ''}
-                                </span>
-                              </span>
-                              <button type="button" className="small" onClick={() => restoreItem(item.id)}>
-                                リストに戻す
-                              </button>
+                            <div className="history-row-wrap">
+                              <div className="history-row">
+                                <span className="history-time">{formatTime(item.boughtAt)}</span>
+                                <div className="history-main">
+                                  <p className="history-name">{item.name}
+                                    {item.memo && <span className="history-memo">{item.memo}</span>}
+                                  </p>
+                                  <p className="history-meta">{item.storeName ?? '店未定'}・{item.boughtByName ? `${item.boughtByName}が購入` : '購入者不明'}</p>
+                                </div>
+                              </div>
+                              <div className="history-actions">
+                                <button type="button" className="history-restore" aria-label={`${item.name}をリストに戻す`}
+                                  onClick={() => restoreItem(item.id)}>
+                                  <RotateCcw size={14} aria-hidden />リストに戻す
+                                </button>
+                              </div>
                             </div>
                           </SwipeRow>
                         </li>
@@ -849,8 +906,14 @@ export default function App() {
                     </ul>
                   </div>
                 ))}
-                <button type="button" className="danger-text" onClick={() => setConfirmClearHistory(true)}>
-                  履歴全削除
+                {selected.recentBought.length > historyVisible && (
+                  <button type="button" className="history-more"
+                    onClick={() => setHistoryVisible((v) => v + 20)}>
+                    もっと見る（全{selected.recentBought.length}件）
+                  </button>
+                )}
+                <button type="button" className="history-clear" onClick={() => setConfirmClearHistory(true)}>
+                  購入履歴を全部削除
                 </button>
               </>
             )}
@@ -860,12 +923,12 @@ export default function App() {
 
       {tab === 'list' && (
         <button type="button" className="primary add-button" onClick={() => { setShowAllChips(false); setShowAddItem(true); }}>
-          <Plus size={20} strokeWidth={3} aria-hidden />買うものを追加
+          <Plus size={20} strokeWidth={2.75} aria-hidden />買うものを追加
         </button>
       )}
       {tab === 'favorites' && (
         <button type="button" className="primary add-button" onClick={() => openFavoriteDraft()}>
-          <Plus size={20} strokeWidth={3} aria-hidden />いつも買うものを登録
+          <Plus size={20} strokeWidth={2.75} aria-hidden />いつも買うものを登録
         </button>
       )}
 
@@ -894,27 +957,37 @@ export default function App() {
       {showAddItem && (
         <Sheet title="買うものを追加" dirty={Boolean(itemName || itemMemo)}
           onClose={() => setShowAddItem(false)}
-          footer={<button type="button" className="primary wide" disabled={!itemName.trim()} onClick={addItem}>追加</button>}>
+          footer={<button type="button" className="add-submit" disabled={!itemName.trim()} onClick={addItem}>
+            <Plus size={22} aria-hidden />リストに追加する</button>}>
           {addSheetFavorites.length > 0 && (
-            <div className="favorite-picker">
-              <h3>いつも買うものから選ぶ</h3>
-              <div className="chip-wrap">
+            <div className="favorite-picker add-picker">
+              <div className="add-picker-head">
+                <h3>いつも買うものから選ぶ</h3>
+                <span>タップですぐ追加</span>
+              </div>
+              <div className="chip-wrap add-chip-wrap">
                 {(showAllChips ? addSheetFavorites : addSheetFavorites.slice(0, 8)).map((favorite) => (
-                  <button key={favorite.id} type="button" className="chip" onClick={() => addFavoriteToList(favorite)}>
-                    <Plus size={14} aria-hidden />{favorite.name}{favorite.prediction?.soon ? ' ・そろそろ' : ''}
+                  <button key={favorite.id} type="button"
+                    className={favorite.prediction?.soon ? 'chip add-chip due' : 'chip add-chip'}
+                    onClick={() => addFavoriteToList(favorite)}>
+                    <Plus size={14} aria-hidden className="add-chip-plus" />{favorite.name}
+                    {favorite.prediction?.soon && (
+                      <><span className="soon-dot" aria-hidden />
+                      <span className="add-chip-days">{daysText(favorite.prediction.daysLeft)}</span></>
+                    )}
                   </button>
                 ))}
-                {!showAllChips && addSheetFavorites.length > 8 && (
-                  <button type="button" className="chip" onClick={() => setShowAllChips(true)}>
-                    ほか{addSheetFavorites.length - 8}件を表示
-                  </button>
-                )}
               </div>
+              {!showAllChips && addSheetFavorites.length > 8 && (
+                <button type="button" className="add-chip-more" onClick={() => setShowAllChips(true)}>
+                  ほか{addSheetFavorites.length - 8}件を表示<ChevronDown size={16} aria-hidden />
+                </button>
+              )}
             </div>
           )}
-          <label>品名
+          <label>買うもの
             <input value={itemName} onChange={(e) => setItemName(e.target.value)}
-              placeholder="例：ティッシュ" autoFocus maxLength={80} />
+              placeholder="例：ティッシュ" autoFocus={addSheetFavorites.length === 0} maxLength={80} />
           </label>
           <label>買う店
             <select value={itemStoreId} onChange={(e) => setItemStoreId(e.target.value)}>
@@ -923,20 +996,26 @@ export default function App() {
             </select>
           </label>
           {multiMember && (
-            <label>担当
-              <select value={itemAssigneeId} onChange={(e) => setItemAssigneeId(e.target.value)}>
-                <option value="">未定</option>
-                {selected.members.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="field">
+              <span className="field-label">担当</span>
+              <div className="chip-wrap">
+                <button type="button" aria-pressed={!itemAssigneeId}
+                  className={!itemAssigneeId ? 'chip candidate-chip active' : 'chip candidate-chip'}
+                  onClick={() => setItemAssigneeId('')}>未定</button>
+                {[...selected.members].sort((a, b) => Number(b.id === state.me.id) - Number(a.id === state.me.id))
+                  .map((member) => (
+                    <button key={member.id} type="button" aria-pressed={itemAssigneeId === member.id}
+                      className={itemAssigneeId === member.id ? 'chip candidate-chip active' : 'chip candidate-chip'}
+                      onClick={() => setItemAssigneeId(member.id)}>
+                      {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
+                    </button>
+                  ))}
+              </div>
+            </div>
           )}
           <label>メモ（任意）
             <input value={itemMemo} onChange={(e) => setItemMemo(e.target.value)}
-              placeholder="例：5個パック、安い方" maxLength={200} />
+              placeholder="例：詰め替え用2個" maxLength={200} />
           </label>
           <label className="checkbox-label">
             <input type="checkbox" checked={alsoFavorite} onChange={(e) => setAlsoFavorite(e.target.checked)} />
@@ -946,13 +1025,13 @@ export default function App() {
       )}
 
       {editingItem && (
-        <Sheet title="買うものを編集" onClose={() => setEditingItem(null)}
+        <Sheet title="品物を編集" onClose={() => setEditingItem(null)}
           footer={<>
             <button type="button" className="primary wide" disabled={!editingItem.name.trim()} onClick={saveEditingItem}>保存する</button>
-            <button type="button" className="danger wide" onClick={() => {
+            <button type="button" className={itemDeleteArmed ? 'danger wide armed' : 'danger wide'} onClick={() => {
               if (itemDeleteArmed) { setEditingItem(null); void deleteItem(editingItem.id); }
               else setItemDeleteArmed(true);
-            }}>{itemDeleteArmed ? '本当に削除する' : '削除'}</button>
+            }}><Trash2 size={16} aria-hidden />{itemDeleteArmed ? '本当に削除する' : '削除'}</button>
           </>}>
           <label>名前
             <input value={editingItem.name} maxLength={80}
@@ -997,10 +1076,10 @@ export default function App() {
         <Sheet title="履歴を編集" onClose={() => setEditingHistory(null)}
           footer={<>
             <button type="button" className="primary wide" disabled={!editingHistory.name.trim()} onClick={saveEditingHistory}>保存する</button>
-            <button type="button" className="danger wide" onClick={() => {
+            <button type="button" className={itemDeleteArmed ? 'danger wide armed' : 'danger wide'} onClick={() => {
               if (itemDeleteArmed) { setEditingHistory(null); void deleteItem(editingHistory.id); }
               else setItemDeleteArmed(true);
-            }}>{itemDeleteArmed ? '本当に削除する' : '削除'}</button>
+            }}><Trash2 size={16} aria-hidden />{itemDeleteArmed ? '本当に削除する' : '削除'}</button>
           </>}>
           <label>名前
             <input value={editingHistory.name} maxLength={80}
@@ -1030,30 +1109,33 @@ export default function App() {
 
       {assignItem && (
         <Sheet title={`${assignItem.name}の担当`} onClose={() => setAssignItem(null)}>
-          <div className="stack">
+          <p className="assign-note">担当を選んでね。</p>
+          <div className="stack assign-stack">
             {[...selected.members].sort((a, b) => Number(b.id === state.me.id) - Number(a.id === state.me.id))
               .map((member) => (
                 <button key={member.id} type="button"
-                  className={assignItem.assigneeId === member.id ? 'selected-row' : ''}
+                  className={assignItem.assigneeId === member.id ? 'assign-row current' : 'assign-row'}
                   onClick={() => assignItemTo(member.id)}>
-                  {assignItem.assigneeId === member.id && <Check size={16} aria-hidden />}{member.displayName}
-                  {member.id === state.me.id ? '（自分）' : ''}
+                  <UserRound size={18} aria-hidden />{member.displayName}担当
+                  {assignItem.assigneeId === member.id && <Check size={18} aria-hidden className="assign-check" />}
                 </button>
               ))}
-            <button type="button" className={!assignItem.assigneeId ? 'selected-row' : ''}
-              onClick={() => assignItemTo(null)}>{!assignItem.assigneeId && <Check size={16} aria-hidden />}未定</button>
+            <button type="button" className={!assignItem.assigneeId ? 'assign-row current' : 'assign-row'}
+              onClick={() => assignItemTo(null)}><UserRound size={18} aria-hidden />未定（誰でも）
+              {!assignItem.assigneeId && <Check size={18} aria-hidden className="assign-check" />}</button>
           </div>
         </Sheet>
       )}
       {assignStore && (
         <Sheet title={`${assignStore.label}の担当`} onClose={() => setAssignStore(null)}>
-          <div className="stack">
+          <p className="assign-note">担当を選んでね。</p>
+          <div className="stack assign-stack">
             {selected.members.map((member) => (
-              <button key={member.id} type="button" onClick={() => assignStoreTo(member.id)}>
-                {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
+              <button key={member.id} type="button" className="assign-row" onClick={() => assignStoreTo(member.id)}>
+                <UserRound size={18} aria-hidden />{member.displayName}担当
               </button>
             ))}
-            <button type="button" onClick={() => assignStoreTo(null)}>未定に戻す</button>
+            <button type="button" className="assign-row" onClick={() => assignStoreTo(null)}><UserRound size={18} aria-hidden />未定（誰でも）</button>
           </div>
         </Sheet>
       )}
@@ -1067,16 +1149,18 @@ export default function App() {
               {favoriteDraft.id ? '保存する' : '登録する'}
             </button>
             {favoriteDraft.id && (
-              <button type="button" className="danger wide" onClick={() => {
+              <button type="button" className={favoriteDeleteArmed ? 'danger wide armed' : 'danger wide'} onClick={() => {
                 if (favoriteDeleteArmed) { const id = favoriteDraft.id!; setFavoriteDraft(null); void deleteFavorite(id); }
                 else setFavoriteDeleteArmed(true);
-              }}>{favoriteDeleteArmed ? '本当に削除する' : 'いつも買うものから削除'}</button>
+              }}><Trash2 size={16} aria-hidden />{favoriteDeleteArmed ? '本当に削除する' : 'いつも買うものから削除'}</button>
             )}
           </>}>
           {editingFavorite?.prediction && (
             <p className="prediction-banner">
-              前回 {formatDate(editingFavorite.prediction.lastBoughtAt)}
-              ・次は {formatDate(editingFavorite.prediction.dueAt)} ごろ
+              前回 {formatDate(editingFavorite.prediction.lastBoughtAt)}（{Math.max(0, Math.round((Date.now() - new Date(editingFavorite.prediction.lastBoughtAt).getTime()) / 86400000))}日前）
+              ・{editingFavorite.prediction.daysLeft < 0
+                ? `${formatDate(editingFavorite.prediction.dueAt)} ごろに切れてるかも`
+                : `次は ${formatDate(editingFavorite.prediction.dueAt)} ごろ`}
               ・約{editingFavorite.prediction.cycleDays}日
             </p>
           )}
@@ -1085,7 +1169,9 @@ export default function App() {
               <h3>候補から選ぶ</h3>
               <div className="chip-wrap">
                 {favoriteCandidates.map((candidate) => (
-                  <button key={candidate.name} type="button" className="chip"
+                  <button key={candidate.name} type="button" aria-pressed={favoriteDraft.name.trim() === candidate.name}
+                    aria-label={`${candidate.name}を候補から選ぶ`}
+                    className={favoriteDraft.name.trim() === candidate.name ? 'chip candidate-chip active' : 'chip candidate-chip'}
                     onClick={() => setFavoriteDraft({
                       ...favoriteDraft, name: candidate.name,
                       cycleDays: candidate.cycleDays, unknown: false,
@@ -1094,11 +1180,11 @@ export default function App() {
               </div>
             </div>
           )}
-          <label>名前
-            <input value={favoriteDraft.name} maxLength={80} placeholder="例：ティッシュペーパー"
+          <label className="fav-name-label">名前
+            <input className="fav-name-input" value={favoriteDraft.name} maxLength={80} placeholder="例：ティッシュ"
               onChange={(e) => setFavoriteDraft({ ...favoriteDraft, name: e.target.value })} />
           </label>
-          <h3 className="section-subtitle">詳しく</h3>
+          <div className="detail-divider"><p>くわしく決める（あとからでも変えられるよ）</p></div>
           <label>いつも買う店
             <select value={favoriteDraft.storeId}
               onChange={(e) => setFavoriteDraft({ ...favoriteDraft, storeId: e.target.value })}>
@@ -1126,30 +1212,37 @@ export default function App() {
               <input type="date" value={favoriteDraft.lastBoughtDate}
                 onChange={(e) => setFavoriteDraft({ ...favoriteDraft, lastBoughtDate: e.target.value })} />
               {!favoriteDraft.lastBoughtDate && <span className="date-empty">未設定</span>}
+              {favoriteDraft.lastBoughtDate && (
+                <button type="button" className="date-clear" aria-label="前回買った日を未設定にする"
+                  onClick={(e) => { e.preventDefault(); setFavoriteDraft({ ...favoriteDraft, lastBoughtDate: '' }); }}>
+                  <X size={17} aria-hidden />
+                </button>
+              )}
             </span>
           </label>
           {favoriteDraft.id && favoriteDraft.snoozed && (
-            <button type="button" className="wide" onClick={() => run(async () => {
+            <div className="snooze-clear-row"><span>「あとで」中</span>
+            <button type="button" className="text-button" onClick={() => run(async () => {
               await api(`/api/households/${selected.id}/favorites/${favoriteDraft.id}/clear-snooze`,
                 { method: 'POST', body: JSON.stringify({}) });
               setFavoriteDraft(null);
               await load(selected.id);
-            })}>今すぐ出す</button>
+            })}>今すぐ出す</button></div>
           )}
         </Sheet>
       )}
 
       {snoozeTarget && (
-        <Sheet title={`${snoozeTarget.name}をあとで`} onClose={() => setSnoozeTarget(null)}
-          footer={<button type="button" className="primary wide" onClick={() => snoozeFavorite(snoozeDays)}>
-            {snoozeDays}日後にまた出す
+        <Sheet title={`「${snoozeTarget.name}」をあとで出す`} onClose={() => setSnoozeTarget(null)}
+          footer={<button type="button" className="primary wide snooze-submit" onClick={() => snoozeFavorite(snoozeDays)}>
+            {snoozeDays}日後（{formatDate(new Date(Date.now() + snoozeDays * 86400000).toISOString())}）にまた出す
           </button>}>
-          <button type="button" className="wide skip-button" onClick={skipFavorite}>
-            スキップ （次回{snoozeTarget.prediction?.cycleDays ?? snoozeTarget.cycleDays ?? 14}日後）
+          <button type="button" className="skip-card" onClick={skipFavorite}>
+            <span>スキップ （次回{snoozeTarget.prediction?.cycleDays ?? snoozeTarget.cycleDays ?? 14}日後）</span>
+            <small>今回の購入はスキップし、次回の周期でお知らせ</small>
           </button>
-          <p className="muted">今回の購入はスキップし、次回の周期でお知らせ</p>
           <div className="field">
-            <span className="field-label">何日後にまた出す？</span>
+            <span className="field-label">○日後にまた出す</span>
             <div className="cycle-row">
               <DaysStepper label="何日後にまた出すか" value={snoozeDays} onChange={setSnoozeDays} />
               <span className="muted">日後</span>
@@ -1159,8 +1252,8 @@ export default function App() {
       )}
 
       {showStores && (
-        <Sheet title="店" onClose={() => setShowStores(false)}
-          footer={<button type="button" className="primary wide"
+        <Sheet title="店の管理" onClose={() => setShowStores(false)}
+          footer={<button type="button" className="store-add-button"
             onClick={() => { setStoreDeleteArmed(false); setStoreDraft({ id: null, name: '' }); }}>
             <Plus size={18} aria-hidden />店を追加
           </button>}>
@@ -1201,12 +1294,12 @@ export default function App() {
         <Sheet title={storeDraft.id ? '店を編集' : '店を追加'} dirty={Boolean(storeDraft.name) && !storeDraft.id}
           onClose={() => setStoreDraft(null)}
           footer={<>
-            <button type="button" className="primary wide" disabled={!storeDraft.name.trim()} onClick={saveStore}>保存する</button>
+            <button type="button" className="primary wide" disabled={!storeDraft.name.trim()} onClick={saveStore}>{storeDraft.id ? '保存する' : '登録する'}</button>
             {storeDraft.id && (
-              <button type="button" className="danger wide" onClick={() => {
+              <button type="button" className={storeDeleteArmed ? 'danger wide armed' : 'danger wide'} onClick={() => {
                 if (storeDeleteArmed) { const id = storeDraft.id!; setStoreDraft(null); void deleteStore(id); }
                 else setStoreDeleteArmed(true);
-              }}>{storeDeleteArmed ? '本当に削除する' : '削除'}</button>
+              }}><Trash2 size={16} aria-hidden />{storeDeleteArmed ? '本当に削除する' : '削除'}</button>
             )}
           </>}>
           <label>店名
@@ -1217,130 +1310,165 @@ export default function App() {
       )}
 
       {confirmClearHistory && (
-        <Sheet title="履歴全削除" onClose={() => setConfirmClearHistory(false)}
+        <Sheet title="履歴を全部削除" onClose={() => setConfirmClearHistory(false)}
           footer={<>
-            <button type="button" className="danger wide" onClick={() => run(async () => {
+            <button type="button" className="danger wide armed" onClick={() => run(async () => {
               await api(`/api/households/${selected.id}/history`, { method: 'DELETE' });
               setConfirmClearHistory(false);
               setNotice('履歴を削除しました');
               await load(selected.id);
-            })}>全部削除する</button>
+            })}><Trash2 size={17} aria-hidden />本当に全部削除する</button>
             <button type="button" className="wide" onClick={() => setConfirmClearHistory(false)}>やめる</button>
           </>}>
-          <p>履歴を全部消すと、そろそろの予測も元に戻せないよ。</p>
+          <p className="clear-history-note">買った履歴全{selected.recentBought.length}件を全部削除するよ。なくなりそうな時期の予測の材料も一緒に消えて、元に戻せないよ。</p>
         </Sheet>
       )}
 
       {showHouseholds && (
         <Sheet title="リストと設定" onClose={() => setShowHouseholds(false)}>
-          <h3 className="section-subtitle first">リスト</h3>
-          <div className="stack">
-            {state.households.map((household) => (
-              <button key={household.id} type="button"
-                className={household.id === selected.id ? 'selected-row' : ''}
-                onClick={() => run(async () => {
-                  saveHouseholdId(household.id);
-                  setInviteCode('');
-                  await load(household.id);
-                })}>
-                {household.id === selected.id && <Check size={16} aria-hidden />}{household.name}（{household.memberCount}人）
-              </button>
-            ))}
+          <div className="settings-sections">
+            <section>
+              <h3 className="settings-heading">リスト</h3>
+              <div className="stack settings-list">
+                {state.households.map((household) => (
+                  <button key={household.id} type="button"
+                    className={household.id === selected.id ? 'settings-list-row current' : 'settings-list-row'}
+                    onClick={() => run(async () => {
+                      saveHouseholdId(household.id);
+                      await load(household.id);
+                    })}>
+                    <House size={16} aria-hidden />
+                    <span className="settings-list-name">{household.name}</span>
+                    <span className="settings-list-count">{household.memberCount}人</span>
+                    {household.id === selected.id && <Check size={16} aria-hidden className="settings-check" />}
+                  </button>
+                ))}
+              </div>
+              {selected.role === 'owner' && !editingListName && (
+                <button type="button" className="text-button" onClick={() => setEditingListName(true)}>
+                  リスト名を変える
+                </button>
+              )}
+              {selected.role === 'owner' && editingListName && (
+                <div className="inline-form">
+                  <input value={renameHousehold} aria-label="リスト名"
+                    onChange={(e) => setRenameHousehold(e.target.value)} />
+                  <button type="button" className="primary save-button"
+                    disabled={!renameHousehold.trim() || renameHousehold.trim() === selected.name}
+                    onClick={() => run(async () => {
+                      await api(`/api/households/${selected.id}`, {
+                        method: 'PATCH', body: JSON.stringify({ name: renameHousehold.trim() }),
+                      });
+                      setEditingListName(false);
+                      await load(selected.id);
+                    })}>保存</button>
+                  <button type="button" onClick={() => { setRenameHousehold(selected.name); setEditingListName(false); }}>やめる</button>
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h3 className="settings-heading">ユーザー名</h3>
+              {!state.me.displayName || state.me.displayName === 'メンバー' ? (
+                <p className="muted">ユーザー名はまだ設定されてないよ。</p>
+              ) : null}
+              <div className="inline-form">
+                <input value={displayName} placeholder="ユーザー名" maxLength={40} aria-label="ユーザー名"
+                  onChange={(e) => setDisplayName(e.target.value)} />
+                <button type="button" className="primary save-button"
+                  disabled={!displayName.trim() || displayName.trim() === state.me.displayName}
+                  onClick={saveDisplayName}>保存</button>
+              </div>
+            </section>
+
+            <section>
+              <h3 className="settings-heading"><Users size={16} aria-hidden />「{selected.name}」の参加者</h3>
+              <ul className="member-card">
+                {selected.members.map((member) => (
+                  <li key={member.id}>
+                    <span>{member.displayName}{member.id === state.me.id ? '（自分）' : ''}</span>
+                    {member.role === 'owner' && <span className="member-role">作った人</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section>
+              <h3 className="settings-heading">招待する</h3>
+              <p className="muted">家族に伝えて入力してもらってね。</p>
+              {inviteCode ? (
+                <>
+                  <p className="invite-code">{inviteCode}</p>
+                  <button type="button" className="primary wide invite-copy" onClick={() => {
+                    void navigator.clipboard?.writeText(inviteCode);
+                    setNotice('招待コードをコピーしました');
+                  }}><Copy size={15} aria-hidden />コピー</button>
+                </>
+              ) : (
+                <p className="muted">この端末ではコードを保存して表示します。表示されないときは作り直してね。</p>
+              )}
+              {selected.role === 'owner' && (
+                <button type="button" className="invite-regen" onClick={() => {
+                  if (!inviteRegenArmed) { setInviteRegenArmed(true); return; }
+                  setInviteRegenArmed(false);
+                  void run(async () => {
+                    const result = await api<{ inviteCode: string }>(
+                      `/api/households/${selected.id}/regenerate-invite`,
+                      { method: 'POST', body: JSON.stringify({}) });
+                    setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${selected.id}`, result.inviteCode);
+                  });
+                }}>{inviteRegenArmed ? '本当に作り直す？古いコードは使えなくなるよ' : 'コードを作り直す'}</button>
+              )}
+            </section>
+
+            <section>
+              <h3 className="settings-heading">別のリスト</h3>
+              <label>招待コードで参加
+                <span className="inline-form">
+                  <input value={joinCode} placeholder="招待コード" autoCapitalize="characters"
+                    aria-label="招待コード" onChange={(e) => setJoinCode(e.target.value.toUpperCase())} />
+                  <button type="button" className="primary save-button" disabled={!joinCode.trim()} onClick={joinHousehold}>参加</button>
+                </span>
+              </label>
+              <label>新しいリスト
+                <span className="inline-form">
+                  <input value={householdName} aria-label="新しいリスト名"
+                    onChange={(e) => setHouseholdName(e.target.value)} />
+                  <button type="button" className="primary save-button" disabled={!householdName.trim()} onClick={createHousehold}>作る</button>
+                </span>
+              </label>
+            </section>
+
+            <section>
+              <h3 className="settings-heading">退出・削除</h3>
+              {selected.role === 'owner' ? (
+                <button type="button" className={householdActionArmed === 'delete' ? 'danger wide armed' : 'danger wide'} onClick={() => {
+                  if (householdActionArmed === 'delete') {
+                    void run(async () => {
+                      await api(`/api/households/${selected.id}`, { method: 'DELETE' });
+                      setShowHouseholds(false); setInviteCode('');
+                      await load(null);
+                    });
+                  } else setHouseholdActionArmed('delete');
+                }}><Trash2 size={16} aria-hidden />{householdActionArmed === 'delete' ? '本当にリストを削除する' : 'リストを削除'}</button>
+              ) : (
+                <button type="button" className={householdActionArmed === 'leave' ? 'danger wide armed' : 'danger wide'} onClick={() => {
+                  if (householdActionArmed === 'leave') {
+                    void run(async () => {
+                      await api(`/api/households/${selected.id}/leave`,
+                        { method: 'POST', body: JSON.stringify({}) });
+                      setShowHouseholds(false);
+                      await load(null);
+                    });
+                  } else setHouseholdActionArmed('leave');
+                }}>{householdActionArmed === 'leave' ? '本当に退出する' : '退出する'}</button>
+              )}
+              <p className="muted">
+                <a href="/privacy.html">プライバシーポリシー</a>{' / '}
+                <a href="/terms.html">利用規約</a>
+              </p>
+            </section>
           </div>
-          {selected.role === 'owner' && (<>
-            <p className="field-label">リスト名</p>
-            <div className="inline-form">
-              <input value={renameHousehold} aria-label="リスト名"
-                onChange={(e) => setRenameHousehold(e.target.value)} />
-              <button type="button" onClick={() => run(async () => {
-                await api(`/api/households/${selected.id}`, {
-                  method: 'PATCH', body: JSON.stringify({ name: renameHousehold.trim() }),
-                });
-                await load(selected.id);
-              })}>保存</button>
-            </div>
-          </>)}
-
-          <h3 className="section-subtitle">ユーザー名</h3>
-          <div className="inline-form">
-            <input value={displayName} placeholder="ユーザー名未設定" maxLength={40} aria-label="ユーザー名"
-              onChange={(e) => setDisplayName(e.target.value)} />
-            <button type="button" onClick={saveDisplayName}>保存</button>
-          </div>
-
-          <h3 className="section-subtitle">「{selected.name}」の参加者</h3>
-          <ul className="member-list">
-            {selected.members.map((member) => (
-              <li key={member.id}>
-                {member.displayName}{member.id === state.me.id ? '（自分）' : ''}
-                {member.role === 'owner' ? ' ・ 作った人' : ''}
-              </li>
-            ))}
-          </ul>
-
-          <h3 className="section-subtitle">招待する</h3>
-          <p className="muted">家族に伝えて入力してもらってね。</p>
-          {inviteCode ? (
-            <div className="inline-form">
-              <strong className="invite-code">{inviteCode}</strong>
-              <button type="button" onClick={() => {
-                void navigator.clipboard?.writeText(inviteCode);
-                setNotice('招待コードをコピーしました');
-              }}>コピー</button>
-            </div>
-          ) : (
-            <p className="muted">この端末ではコードを保存して表示します。表示されないときは作り直してね。</p>
-          )}
-          {selected.role === 'owner' && (
-            <button type="button" className="text-button" onClick={() => run(async () => {
-              const result = await api<{ inviteCode: string }>(
-                `/api/households/${selected.id}/regenerate-invite`,
-                { method: 'POST', body: JSON.stringify({}) });
-              setInviteCode(result.inviteCode); localStorage.setItem(`sorosoro:invite:${selected.id}`, result.inviteCode);
-            })}>コードを作り直す</button>
-          )}
-
-          <h3 className="section-subtitle">別のリストに参加</h3>
-          <div className="inline-form">
-            <input value={joinCode} placeholder="招待コード" autoCapitalize="characters"
-              aria-label="招待コード" onChange={(e) => setJoinCode(e.target.value.toUpperCase())} />
-            <button type="button" onClick={joinHousehold}>参加</button>
-          </div>
-
-          <h3 className="section-subtitle">新しいリスト</h3>
-          <div className="inline-form">
-            <input value={householdName} aria-label="新しいリスト名"
-              onChange={(e) => setHouseholdName(e.target.value)} />
-            <button type="button" onClick={createHousehold}>作る</button>
-          </div>
-
-          <h3 className="section-subtitle">退出・削除</h3>
-          {selected.role === 'owner' ? (
-            <button type="button" className="danger wide" onClick={() => {
-              if (householdActionArmed === 'delete') {
-                void run(async () => {
-                  await api(`/api/households/${selected.id}`, { method: 'DELETE' });
-                  setShowHouseholds(false); setInviteCode('');
-                  await load(null);
-                });
-              } else setHouseholdActionArmed('delete');
-            }}>{householdActionArmed === 'delete' ? '本当にリストを削除する' : 'リストを削除'}</button>
-          ) : (
-            <button type="button" className="danger wide" onClick={() => {
-              if (householdActionArmed === 'leave') {
-                void run(async () => {
-                  await api(`/api/households/${selected.id}/leave`,
-                    { method: 'POST', body: JSON.stringify({}) });
-                  setShowHouseholds(false);
-                  await load(null);
-                });
-              } else setHouseholdActionArmed('leave');
-            }}>{householdActionArmed === 'leave' ? '本当に退出する' : '退出する'}</button>
-          )}
-          <p className="muted">
-            <a href="/privacy.html">プライバシーポリシー</a>{' / '}
-            <a href="/terms.html">利用規約</a>
-          </p>
         </Sheet>
       )}
 
