@@ -41,6 +41,7 @@
 - フロントエンド: React + TypeScript + Vite（アイコン: Lucide、見出しフォント: Zen Maru Gothic（Google Fonts））
 - API: Node.js + Express + TypeScript
 - データベース: SQLite互換（ローカルはNode.js標準の `node:sqlite`、公開時はTurso/libSQL）
+- アクセス解析: Vercel Web Analytics（`@vercel/analytics`、ページビューのみ。Vercel公開時に有効。URLのクエリ文字列は送信前に除去し、招待コードやリスト内容は送らない）
 - テスト: Vitest + Supertest
 
 特定のホスティング環境に依存しない構成です。認証は匿名セッショントークン方式で、トークンはハッシュ化して保存します。公開時の注意は後述の「一般公開について」を参照してください。
@@ -104,10 +105,11 @@ Twitterなどで不特定多数に使ってもらう無料構成として、**Ve
    - `TURSO_DATABASE_URL=libsql://...`
    - `TURSO_AUTH_TOKEN=...`
    - `TRUST_PROXY=1`
-4. デプロイ後、生成されたドメインで `/healthz` が `{"ok":true}` を返すことを確認する
-5. シークレットモードで開き、新しい家庭を作れること、招待コードなしでは他家庭が見えないことを確認する
-6. `public/privacy.html` と `public/terms.html` の「運営者連絡先」を追記してから告知する
-7. 広告・課金などの商用利用を始める場合は、Vercel Hobbyの非商用条件に当たるため、有料プランか別ホスティングへ移行する
+4. Vercelダッシュボードでプロジェクトの「Analytics」タブからWeb Analyticsを有効化する（Hobbyは月50,000イベントまで無料、超過時は課金されず収集が一時停止する。有効化後に再デプロイが必要な場合がある）。訪問者数・ページビュー・参照元は同じ「Analytics」タブで確認できる
+5. デプロイ後、生成されたドメインで `/healthz` が `{"ok":true}` を返すことを確認する
+6. シークレットモードで開き、新しい家庭を作れること、招待コードなしでは他家庭が見えないことを確認する
+7. `public/privacy.html` と `public/terms.html` の「運営者連絡先」を追記してから告知する
+8. 広告・課金などの商用利用を始める場合は、Vercel Hobbyの非商用条件に当たるため、有料プランか別ホスティングへ移行する
 
 ローカル開発とRailway等の常時稼働サーバーでは、`TURSO_DATABASE_URL` が未設定なら従来どおりローカルSQLiteファイルを使います。
 
