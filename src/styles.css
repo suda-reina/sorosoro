@@ -318,9 +318,13 @@ a { color: var(--accent); }
   min-width: 44px; min-height: 44px;
   background: transparent; padding: 0.35rem; color: var(--dim);
 }
+/* メモ編集中は下に余白を作り、リスト末尾の行でもキーボード上までスクロールできるようにする */
+.tab-panel:has(.memo-inline) { padding-bottom: 45dvh; }
 .memo-inline {
   display: flex; align-items: center; gap: 0.4rem;
   padding: 0 6px 8px 42px;
+  scroll-margin-top: 80px;
+  scroll-margin-bottom: 45dvh;
 }
 .memo-inline input { flex: 1; min-width: 0; min-height: 44px; }
 .memo-inline-close { flex: 0 0 auto; color: var(--dim); }

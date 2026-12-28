@@ -268,6 +268,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllChips, setShowAllChips] = useState(false);
   const [historyVisible, setHistoryVisible] = useState(20);
+  const memoInputRef = useRef<HTMLInputElement | null>(null);
   const undoTimer = useRef<number | null>(null);
   const pendingOps = useRef(0);
   const syncTimer = useRef<number | null>(null);
@@ -366,6 +367,32 @@ export default function App() {
     const timer = window.setTimeout(() => setNotice(''), 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // メモ行内編集を開いたら、キーボードに隠れない位置までスクロールする。
+  // キーボード表示はアニメーション後にvisualViewportが縮むため、
+  // 開いた直後だけでなく表示後・viewport変化時にも合わせ直す。
+  const memoDraftId = memoDraft?.id;
+  useEffect(() => {
+    if (!memoDraftId) return;
+    const scrollToMemo = (behavior: ScrollBehavior) => {
+      memoInputRef.current?.scrollIntoView({ block: 'center', behavior });
+    };
+    const timers = [
+      window.setTimeout(() => scrollToMemo('smooth'), 50),
+      window.setTimeout(() => scrollToMemo('auto'), 400),
+    ];
+    let resizeTimer: number | null = null;
+    const onViewportResize = () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => scrollToMemo('auto'), 50);
+    };
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+    };
+  }, [memoDraftId]);
 
   const run = useCallback(async (action: () => Promise<void>) => {
     setError('');
@@ -1704,7 +1731,7 @@ export default function App() {
                       {memoDraft?.id === item.id && (
                         <form className="memo-inline"
                           onSubmit={(e) => { e.preventDefault(); void saveMemo(); }}>
-                          <input value={memoDraft.memo} maxLength={200} autoFocus
+                          <input ref={memoInputRef} value={memoDraft.memo} maxLength={200} autoFocus
                             aria-label={`${item.name}のメモ`} placeholder="例：5個パック、安い方"
                             onChange={(e) => setMemoDraft({ ...memoDraft, memo: e.target.value })}
                             onKeyDown={(e) => {
