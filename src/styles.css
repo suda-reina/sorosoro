@@ -322,7 +322,8 @@ a { color: var(--accent); }
 .tab-panel:has(.memo-inline) { padding-bottom: 45dvh; }
 .memo-inline {
   display: flex; align-items: center; gap: 0.4rem;
-  padding: 0 6px 8px 42px;
+  /* 上に余白がないとフォーカス枠(box-shadow)の上辺が上の行に隠れて切れる */
+  padding: 4px 6px 8px 42px;
   scroll-margin-top: 80px;
   scroll-margin-bottom: 45dvh;
 }
