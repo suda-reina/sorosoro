@@ -8,9 +8,10 @@ import {
 } from 'lucide-react';
 import { api, savedHouseholdId, saveHouseholdId, type AppState, type Favorite, type Item } from './api';
 import { inviteLink, normalizeInviteCode, takeJoinParam } from './invite';
+import { CANDIDATE_VISIBLE_LIMIT, orderFavoriteCandidates, type FavoriteCandidate } from './candidates';
 
 const STORE_CANDIDATES = ['スーパー', 'ドラッグストア', '100均', 'コンビニ', 'ホームセンター', 'ネット'];
-const FAVORITE_CANDIDATES: { name: string; cycleDays: number; storeId?: string }[] = [
+const FAVORITE_CANDIDATES: FavoriteCandidate[] = [
   { name: 'ティッシュ', cycleDays: 14 },
   { name: 'トイレットペーパー', cycleDays: 21 },
   { name: 'ゴミ袋', cycleDays: 30 },
@@ -267,6 +268,7 @@ export default function App() {
   const [buyingIds, setBuyingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllChips, setShowAllChips] = useState(false);
+  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [historyVisible, setHistoryVisible] = useState(20);
   const memoInputRef = useRef<HTMLInputElement | null>(null);
   const undoTimer = useRef<number | null>(null);
@@ -460,23 +462,18 @@ export default function App() {
     sortedFavorites.filter((favorite) => !isListed(favorite)),
   [sortedFavorites, isListed]);
 
+  // 候補は直近30日以内に入れたものを新しい順に優先し、次に標準候補、古いものは後ろへ
   const favoriteCandidates = useMemo(() => {
     if (!selected) return FAVORITE_CANDIDATES;
-    const registered = new Set(selected.favorites.map((f) => normalize(f.name)));
-    const fromList = [...selected.items, ...selected.recentBought]
-      .filter((item) => !registered.has(normalize(item.name)));
-    const merged = new Map<string, { name: string; cycleDays: number; storeId?: string }>();
-    for (const item of fromList) {
-      if (!merged.has(normalize(item.name))) {
-        merged.set(normalize(item.name), { name: item.name, cycleDays: 14, storeId: item.storeId ?? '' });
-      }
-    }
-    for (const candidate of FAVORITE_CANDIDATES) {
-      if (!registered.has(normalize(candidate.name)) && !merged.has(normalize(candidate.name))) {
-        merged.set(normalize(candidate.name), candidate);
-      }
-    }
-    return [...merged.values()].filter((c) => !dismissedCandidates.includes(normalize(c.name)));
+    return orderFavoriteCandidates({
+      fromList: [
+        ...selected.items.map((item) => ({ name: item.name, storeId: item.storeId, at: item.createdAt })),
+        ...selected.recentBought.map((item) => ({ name: item.name, storeId: item.storeId, at: item.boughtAt })),
+      ],
+      standard: FAVORITE_CANDIDATES,
+      registeredNames: selected.favorites.map((f) => f.name),
+      dismissedNames: dismissedCandidates,
+    });
   }, [selected, dismissedCandidates]);
 
   const memberName = (memberId: string | null) =>
@@ -1174,6 +1171,7 @@ export default function App() {
   }
   function openFavoriteDraft(favorite?: Favorite) {
     setFavoriteDeleteArmed(false);
+    setShowAllCandidates(false);
     setFavoriteDraft(favorite ? {
       id: favorite.id, name: favorite.name, storeId: favorite.storeId ?? '',
       cycleDays: favorite.cycleDays ?? 14, unknown: favorite.cycleDays === null,
@@ -2123,7 +2121,7 @@ export default function App() {
             <div className="favorite-picker">
               <h3>候補から選ぶ</h3>
               <div className="chip-wrap">
-                {favoriteCandidates.map((candidate) => (
+                {(showAllCandidates ? favoriteCandidates : favoriteCandidates.slice(0, CANDIDATE_VISIBLE_LIMIT)).map((candidate) => (
                   <span key={candidate.name} className="candidate-wrap">
                     <button type="button" aria-pressed={favoriteDraft.name.trim() === candidate.name}
                       aria-label={`${candidate.name}を候補から選ぶ`}
@@ -2142,6 +2140,11 @@ export default function App() {
                   </span>
                 ))}
               </div>
+              {!showAllCandidates && favoriteCandidates.length > CANDIDATE_VISIBLE_LIMIT && (
+                <button type="button" className="add-chip-more" onClick={() => setShowAllCandidates(true)}>
+                  ほか{favoriteCandidates.length - CANDIDATE_VISIBLE_LIMIT}件を表示<ChevronDown size={16} aria-hidden />
+                </button>
+              )}
             </div>
           )}
           <label className="fav-name-label">名前
