@@ -246,6 +246,7 @@ export default function App() {
   const [assignItem, setAssignItem] = useState<Item | null>(null);
   const [assignStore, setAssignStore] = useState<{ id: string | null; label: string } | null>(null);
   const [editingItem, setEditingItem] = useState<(Item & { bought?: boolean }) | null>(null);
+  const [memoDraft, setMemoDraft] = useState<{ id: string; name: string; memo: string; original: string } | null>(null);
   const [editingHistory, setEditingHistory] = useState<HistoryItem | null>(null);
   const [itemDeleteArmed, setItemDeleteArmed] = useState(false);
   const [favoriteDraft, setFavoriteDraft] = useState<{
@@ -1034,6 +1035,30 @@ export default function App() {
       }));
     }, { queueKey: draft.id });
   }
+  async function saveMemo() {
+    if (!selected || !memoDraft) return;
+    const householdId = selected.id;
+    const draft = memoDraft;
+    const nextMemo = draft.memo.trim();
+    const previousMemo = selected.items.find((item) => item.id === draft.id)?.memo ?? draft.original;
+    setMemoDraft(null);
+    await optimistic(householdId, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === draft.id ? { ...item, memo: nextMemo } : item),
+      }));
+    }, async () => {
+      const realId = await resolveId(draft.id);
+      await api(`/api/households/${householdId}/items/${realId}`, {
+        method: 'PATCH', body: JSON.stringify({ memo: nextMemo }),
+      });
+    }, () => {
+      updateSelected(householdId, (current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === draft.id ? { ...item, memo: previousMemo } : item),
+      }));
+    }, { queueKey: draft.id });
+  }
   async function saveEditingHistory() {
     if (!selected || !editingHistory || !editingHistory.name.trim()) return;
     const householdId = selected.id;
@@ -1662,7 +1687,7 @@ export default function App() {
                           </button>
                           <button type="button" className="icon-button memo-button"
                             aria-label={`${item.name}のメモを編集`}
-                            onClick={() => { setAlsoFavorite(false); setItemDeleteArmed(false); setEditingItem(item); }}>
+                            onClick={() => setMemoDraft({ id: item.id, name: item.name, memo: item.memo, original: item.memo })}>
                             {item.memo ? <Pencil size={17} aria-hidden /> : <MessageSquarePlus size={18} aria-hidden />}
                           </button>
                           {multiMember && (
@@ -1951,6 +1976,20 @@ export default function App() {
               いつも買うものにも登録する
             </label>
           )}
+        </Sheet>
+      )}
+
+      {memoDraft && (
+        <Sheet title={`「${memoDraft.name}」のメモ`} dirty={memoDraft.memo.trim() !== memoDraft.original}
+          onClose={() => setMemoDraft(null)}
+          footer={
+            <button type="button" className="primary wide" disabled={memoDraft.memo.trim() === memoDraft.original}
+              onClick={saveMemo}>保存する</button>
+          }>
+          <label>メモ
+            <input value={memoDraft.memo} maxLength={200} autoFocus placeholder="例：5個パック、安い方"
+              onChange={(e) => setMemoDraft({ ...memoDraft, memo: e.target.value })} />
+          </label>
         </Sheet>
       )}
 
