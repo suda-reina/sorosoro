@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Shopping cart icon paths from Lucide Icons, ISC License -->
   <rect width="512" height="512" rx="112" fill="#fbfaf6"/>
-  <path d="M64 138h60l34 180 38 68h190" fill="none" stroke="#2f6b4f" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="372" cy="154" r="42" fill="#bf5c22"/>
-  <path d="M372 112l14-30" stroke="#2f6b4f" stroke-width="14" stroke-linecap="round"/>
-  <path d="M142 190h298l-32 150H176L142 190Z" fill="#ffffff" stroke="#2f6b4f" stroke-width="22" stroke-linejoin="round"/>
-  <path d="M218 228l12 84M286 228l4 84M354 228l-4 84M166 272h252" stroke="#2f6b4f" stroke-width="18" stroke-linecap="round"/>
-  <path d="M210 386v24M372 386v24" stroke="#232620" stroke-width="18" stroke-linecap="round"/>
-  <circle cx="210" cy="432" r="28" fill="#232620"/>
-  <circle cx="372" cy="432" r="28" fill="#232620"/>
+  <circle cx="256" cy="256" r="196" fill="#e8efe9"/>
+  <g transform="translate(76 76) scale(15)" fill="none" stroke="#2f6b4f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m2.05 2.05 1.099-.028a1 1 0 0 1 1.008.815l2.69 14.347A1 1 0 0 0 7.83 18H18"/>
+    <path d="M4.563 5h16.435a1 1 0 0 1 .981 1.204l-1.026 6.226A2 2 0 0 1 18.962 14H6.25"/>
+    <circle cx="18" cy="20" r="2" fill="#bf5c22" stroke="#bf5c22"/>
+    <circle cx="8" cy="20" r="2" fill="#bf5c22" stroke="#bf5c22"/>
+  </g>
 </svg>
