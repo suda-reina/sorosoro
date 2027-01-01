@@ -4,7 +4,7 @@
   <circle cx="372" cy="154" r="42" fill="#bf5c22"/>
   <path d="M372 112l14-30" stroke="#2f6b4f" stroke-width="14" stroke-linecap="round"/>
   <path d="M142 190h298l-32 150H176L142 190Z" fill="#ffffff" stroke="#2f6b4f" stroke-width="22" stroke-linejoin="round"/>
-  <path d="M214 224l14 92M282 224l6 92M350 224l-2 92M412 224l-10 92M162 272h262" stroke="#2f6b4f" stroke-width="18" stroke-linecap="round"/>
+  <path d="M218 228l12 84M286 228l4 84M354 228l-4 84M166 272h252" stroke="#2f6b4f" stroke-width="18" stroke-linecap="round"/>
   <path d="M210 386v24M372 386v24" stroke="#232620" stroke-width="18" stroke-linecap="round"/>
   <circle cx="210" cy="432" r="28" fill="#232620"/>
   <circle cx="372" cy="432" r="28" fill="#232620"/>
