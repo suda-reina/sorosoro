@@ -1562,7 +1562,8 @@ export default function App() {
         </section>
         <p className="muted">
           <a href="/privacy.html">プライバシーポリシー</a>{' / '}
-          <a href="/terms.html">利用規約</a>
+          <a href="/terms.html">利用規約</a>{' / '}
+          <a href="https://x.com/moka_webapps" target="_blank" rel="noreferrer">感想を送る</a>
         </p>
       </main>
     );
@@ -2455,7 +2456,8 @@ export default function App() {
               )}
               <p className="muted">
                 <a href="/privacy.html">プライバシーポリシー</a>{' / '}
-                <a href="/terms.html">利用規約</a>
+                <a href="/terms.html">利用規約</a>{' / '}
+                <a href="https://x.com/moka_webapps" target="_blank" rel="noreferrer">感想を送る</a>
               </p>
             </section>
           </div>
