@@ -2,10 +2,12 @@
   <rect width="512" height="512" rx="112" fill="#fbfaf6"/>
   <circle cx="398" cy="114" r="60" fill="#fbeadd"/>
   <circle cx="98" cy="400" r="70" fill="#e8efe9"/>
-  <path d="M146 182c10-62 54-104 110-104s100 42 110 104" fill="none" stroke="#2f6b4f" stroke-width="30" stroke-linecap="round"/>
-  <path d="M92 196h328l-38 234H130L92 196Z" fill="#ffffff" stroke="#2f6b4f" stroke-width="18" stroke-linejoin="round"/>
-  <rect x="82" y="178" width="348" height="44" rx="22" fill="#2f6b4f"/>
-  <path d="M160 248l16 150M224 248l8 150M288 248v150M352 248l-8 150M122 322h268" stroke="#2f6b4f" stroke-width="20" stroke-linecap="round"/>
-  <circle cx="392" cy="392" r="62" fill="#bf5c22"/>
-  <path d="M362 392h60M392 362v60" stroke="#ffffff" stroke-width="22" stroke-linecap="round"/>
+  <path d="M72 150h56l40 180" fill="none" stroke="#2f6b4f" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M150 196h278l-32 142H184L150 196Z" fill="#ffffff" stroke="#2f6b4f" stroke-width="18" stroke-linejoin="round"/>
+  <rect x="140" y="178" width="298" height="42" rx="21" fill="#2f6b4f"/>
+  <path d="M210 242l12 80M272 242l6 80M334 242v80M392 242l-10 80M172 282h238" stroke="#2f6b4f" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="204" cy="396" r="28" fill="#232620"/>
+  <circle cx="372" cy="396" r="28" fill="#232620"/>
+  <circle cx="402" cy="122" r="50" fill="#bf5c22"/>
+  <path d="M378 122h48M402 98v48" stroke="#ffffff" stroke-width="20" stroke-linecap="round"/>
 </svg>
