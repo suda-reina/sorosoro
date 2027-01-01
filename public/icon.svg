@@ -1,10 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <!-- Shopping cart icon paths from Lucide Icons, ISC License -->
   <rect width="512" height="512" rx="112" fill="#e8efe9"/>
-  <g transform="translate(76 76) scale(15)" fill="none" stroke="#2f6b4f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="408" cy="104" r="34" fill="#fbeadd"/>
+  <circle cx="96" cy="402" r="26" fill="#fbeadd"/>
+  <path d="M392 176l8 20 20 8-20 8-8 20-8-20-20-8 20-8 8-20Z" fill="#bf5c22"/>
+  <g transform="translate(76 84) scale(15)" fill="none" stroke="#2f6b4f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <path d="m2.05 2.05 1.099-.028a1 1 0 0 1 1.008.815l2.69 14.347A1 1 0 0 0 7.83 18H18"/>
     <path d="M4.563 5h16.435a1 1 0 0 1 .981 1.204l-1.026 6.226A2 2 0 0 1 18.962 14H6.25"/>
-    <circle cx="18" cy="20" r="2" fill="#2f6b4f" stroke="#2f6b4f"/>
-    <circle cx="8" cy="20" r="2" fill="#2f6b4f" stroke="#2f6b4f"/>
+    <circle cx="18" cy="20" r="2" fill="#bf5c22" stroke="#bf5c22"/>
+    <circle cx="8" cy="20" r="2" fill="#bf5c22" stroke="#bf5c22"/>
   </g>
 </svg>
